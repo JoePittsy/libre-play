@@ -73,6 +73,9 @@ namespace LibrePlay.App.Video
         /// <summary>(bgraPixels, width, height, latencyMs) — raised on the decode thread.</summary>
         public event Action<byte[], int, int, double> FrameDecoded;
 
+        /// <summary>Total frames the decoder produced (whether or not they were presented).</summary>
+        public long FramesDecoded => _framesOut;
+
         public MfH264Decoder(int hintWidth, int hintHeight)
         {
             EnsureMfStartup();
@@ -298,23 +301,42 @@ namespace LibrePlay.App.Video
         {
             long sampleTime = 0;
             try { sampleTime = sample.SampleTime; } catch { }
-
-            using var buf = sample.ConvertToContiguousBuffer();
-            buf.Lock(out IntPtr data, out _, out int len);
-            try
-            {
-                ConvertNv12ToBgra(data, len);
-            }
-            finally { buf.Unlock(); }
-
-            double latencyMs = sampleTime > 0
-                ? Math.Max(0, (_clock.Elapsed.Ticks - sampleTime) / (double)TimeSpan.TicksPerMillisecond)
-                : 0;
+            long nowTicks = _clock.Elapsed.Ticks;
+            double decodeMs = sampleTime > 0 ? Math.Max(0, (nowTicks - sampleTime) / (double)TimeSpan.TicksPerMillisecond) : 0;
 
             long n = ++_framesOut;
-            if (n <= 3 || n % 300 == 0) Log.Info($"decoded frame #{n} {_visibleW}x{_visibleH} ({latencyMs:F1} ms)");
-            FrameDecoded?.Invoke(_bgra, _visibleW, _visibleH, latencyMs);
+
+            // LOW-LATENCY: colour-convert + present only the freshest frame. If more input is
+            // already queued (we're behind), this decoded frame is about to be superseded — drop
+            // it before the expensive convert. A frame-rate floor still forces a present every
+            // ~40ms under sustained load so the picture keeps moving. The decoder already used
+            // this frame as a reference, so dropping its RGB output never breaks the H.264 chain.
+            double sincePresentMs = (nowTicks - _lastPresentTicks) / (double)TimeSpan.TicksPerMillisecond;
+            bool behind = _input.Count > 0;
+            if (behind && sincePresentMs < 40)
+            {
+                _framesSkipped++;
+                if (n <= 3 || n % 300 == 0) Log.Info($"decoded #{n} decode-only {decodeMs:F1}ms; skipped present (behind, q={_input.Count})");
+                return;
+            }
+            _lastPresentTicks = nowTicks;
+
+            long tConv = _clock.Elapsed.Ticks;
+            using (var buf = sample.ConvertToContiguousBuffer())
+            {
+                buf.Lock(out IntPtr data, out _, out int len);
+                try { ConvertNv12ToBgra(data, len); }
+                finally { buf.Unlock(); }
+            }
+            double convMs = (_clock.Elapsed.Ticks - tConv) / (double)TimeSpan.TicksPerMillisecond;
+
+            if (n <= 3 || n % 300 == 0)
+                Log.Info($"presented #{n} {_visibleW}x{_visibleH} decode={decodeMs:F1}ms convert={convMs:F1}ms q={_input.Count} skipped={_framesSkipped}");
+            FrameDecoded?.Invoke(_bgra, _visibleW, _visibleH, decodeMs);
         }
+
+        private long _lastPresentTicks;
+        private long _framesSkipped;
 
         private unsafe void ConvertNv12ToBgra(IntPtr nv12, int len)
         {

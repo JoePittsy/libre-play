@@ -46,32 +46,33 @@ namespace LibrePlay.App.Video
                 if (encoded.Count == 0) { summary = "encoder produced no output"; return false; }
 
                 // 2) Decode through the app's real decoder.
-                int decoded = 0, lastW = 0, lastH = 0;
+                int presented = 0, lastW = 0, lastH = 0;
                 bool nonTrivial = false;
                 double lastLatency = 0;
+                long framesDecoded;
                 using (var dec = new MfH264Decoder(W, H))
-                using (var done = new ManualResetEventSlim())
                 {
                     dec.FrameDecoded += (bgra, w, h, lat) =>
                     {
-                        int n = Interlocked.Increment(ref decoded);
+                        Interlocked.Increment(ref presented);
                         lastW = w; lastH = h; lastLatency = lat;
                         if (!nonTrivial)
                         {
-                            // any two sampled pixels differing => real image, not a flat frame
                             int a = bgra[0], b = bgra[(h / 2) * w * 4 + (w / 2) * 4];
                             if (a != b) nonTrivial = true;
                         }
-                        if (n >= FRAMES / 2) done.Set();
                     };
-                    foreach (var au in encoded) dec.Enqueue(au);
-                    done.Wait(TimeSpan.FromSeconds(10));
+                    // Feed at ~roughly real time so present-latest actually renders frames
+                    // (an instant burst would correctly be dropped down to the freshest frame).
+                    foreach (var au in encoded) { dec.Enqueue(au); Thread.Sleep(15); }
+                    Thread.Sleep(300);
+                    framesDecoded = dec.FramesDecoded;
                 }
 
-                bool ok = decoded >= FRAMES / 2 && lastW == W && lastH == H && nonTrivial;
-                summary = $"encoded {encoded.Count} AUs → decoded {decoded} frames at {lastW}x{lastH}, " +
-                          $"non-trivial pixels={nonTrivial}, last decode latency {lastLatency:F1} ms " +
-                          "(real H.264 through the app's actual decode path)";
+                bool ok = framesDecoded >= FRAMES / 2 && presented >= 1 && lastW == W && lastH == H && nonTrivial;
+                summary = $"encoded {encoded.Count} AUs → decoder produced {framesDecoded} frames, presented {presented} " +
+                          $"at {lastW}x{lastH}, non-trivial pixels={nonTrivial}, decode latency {lastLatency:F1} ms " +
+                          "(real H.264 through the app's actual decode path; present-latest drops stale frames)";
                 return ok;
             }
             catch (Exception ex)
