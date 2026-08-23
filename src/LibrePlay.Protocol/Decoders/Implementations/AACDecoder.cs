@@ -106,9 +106,11 @@ namespace AirPlay
 
         public void Dispose()
         {
-            _aacDecoder_Close(_decoder);
-            LibraryLoader.DlClose(_handle);
-            Marshal.FreeBSTR(_handle);
+            if (_decoder != IntPtr.Zero) { _aacDecoder_Close(_decoder); _decoder = IntPtr.Zero; }
+            if (_handle != IntPtr.Zero) { LibraryLoader.DlClose(_handle); _handle = IntPtr.Zero; }
+            // NOTE: the original SteeBono code called Marshal.FreeBSTR(_handle) here — that treats
+            // a LoadLibrary module handle as a BSTR and corrupts the heap (crashes the process on
+            // dispose). Removed; DlClose already releases the library.
         }
 
         private AACDecoderError Fill(IntPtr decoder, byte[] pBuffer, uint bufferSize, uint pBytesValid)

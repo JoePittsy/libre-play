@@ -76,6 +76,21 @@ namespace LibrePlay.App.SelfTest
             Console.WriteLine("  (Non-DRM URLs only; FairPlay HLS like Netflix cannot be played.)");
             Console.WriteLine();
 
+            // 5) Audio: fdk-aac AAC-ELD decoder binding (if the DLL is present).
+            Console.WriteLine("Running audio AAC-ELD decoder-binding self-test...");
+            try
+            {
+                string dll = System.IO.Path.Combine(
+                    System.IO.Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "libfdk-aac-2.dll");
+                bool a = Audio.AudioDecodeSelfTest.Run(dll, out var asum);
+                Console.WriteLine($"  [{(a ? "PASS" : "FAIL")}] {asum}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"  [WARN] audio decoder self-test threw: {ex.Message}");
+            }
+            Console.WriteLine();
+
             // GPU is optional (CPU fallback is proven), so it doesn't gate OVERALL.
             bool ok = report.Passed && decodeOk;
             Console.WriteLine("======================================================================");

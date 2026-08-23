@@ -26,15 +26,18 @@ Added on request (originally excluded because Windows has no AAC-ELD decoder). T
 full pipeline is implemented: audio RTP receive on UDP 7002/7003 → AES-CBC decrypt
 → AAC-ELD decode via native fdk-aac (P/Invoke to libfdk-aac-2.dll) → PCM → WinRT
 AudioGraph playback.
-Verified on this machine: the AudioGraph playback path initialises and runs
-("Audio output (WinRT AudioGraph) started"), and the build is clean.
-NOT verifiable here (and the biggest risks):
-  - **The codec binary.** This machine has no fdk-aac, no C toolchain, and no way
-    to download one, so the AAC-ELD *decode* has never actually run. The receiver
-    only starts the audio listener if `libfdk-aac-2.dll` is found next to the exe;
-    otherwise audio is disabled and video is unaffected. You must supply that DLL
-    (see TESTING.md) — its ABI/entry points (aacDecoder_Open/ConfigRaw/Fill/
-    DecodeFrame) match the lifted SteeBono binding but are unexercised here.
+Verified on this machine: the AudioGraph playback path initialises and runs; and
+with the real fdk-aac (libfdk-aac-2.dll, fetched from the official MSYS2 repo) the
+**AAC-ELD decoder binding is verified** — aacDecoder_Open + aacDecoder_ConfigRaw
+succeed (rc=0), the PCM frame size is correct (1920B = 480×2×16-bit), and dispose
+is clean after fixing a heap-corruption bug in the lifted code (see below).
+NOT verifiable here (residual risks):
+  - **Decoding real ELD frames from a device.** Open/config are proven, and Fill/
+    DecodeFrame use the same binding pattern, but no actual iOS ELD access unit has
+    been decoded to PCM — that's device-verified. If it's silent/garbled, the log
+    shows the decoder error code per frame.
+  - The audio listener only starts if `libfdk-aac-2.dll` is next to the exe;
+    otherwise audio is disabled and video is unaffected.
   - **A/V sync.** Audio is played as it arrives via a ~1s ring buffer with the
     decoder's own timing; lip-sync against the video path is untuned and unverified.
   - **Decrypt/format specifics** (AES-CBC keying, ELD ASC config, 480-sample
