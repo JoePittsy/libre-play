@@ -20,13 +20,24 @@ namespace LibrePlay.App.Video
         private static readonly Guid MF_MT_MAJOR_TYPE = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
         private static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
         private static readonly Guid MFMediaType_Video = new("73646976-0000-0010-8000-00AA00389B71");
+        private static readonly Guid MFMediaType_Audio = new("73647561-0000-0010-8000-00AA00389B71");
         private static readonly Guid MFVideoFormat_RGB32 = new("00000016-0000-0010-8000-00AA00389B71");
+        private static readonly Guid MFAudioFormat_PCM = new("00000001-0000-0010-8000-00AA00389B71");
         private static readonly Guid MF_MT_FRAME_SIZE = new("1652c33d-d6b2-4012-b834-72030849a37d");
         private static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
+        private static readonly Guid MF_MT_AUDIO_NUM_CHANNELS = new("37e48bf5-645e-4c5b-89de-ada9e29b696a");
+        private static readonly Guid MF_MT_AUDIO_SAMPLES_PER_SECOND = new("5faeeae7-0290-4c31-9e8a-c534f68d9dba");
+        private static readonly Guid MF_MT_AUDIO_BLOCK_ALIGNMENT = new("322de230-9eeb-43bd-ab7a-ff412251541d");
+        private static readonly Guid MF_MT_AUDIO_AVG_BYTES_PER_SECOND = new("1aab75c8-cfef-451c-ab95-ac034b8e1731");
+        private static readonly Guid MF_MT_AUDIO_BITS_PER_SAMPLE = new("f2deb57f-40fa-4764-aa33-ed4f2d1ff669");
         private static readonly Guid MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING = new("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d");
         private static readonly Guid MF_PD_DURATION = new("6c990d33-bb8e-477a-8598-0d5d96fcd88a");
 
+        private const int AudioSampleRate = 44100, AudioChannels = 2;
+
         private readonly Action<byte[], int, int> _onFrame;
+        private readonly Action<byte[], int> _onAudio;
+        private int _videoStreamIndex = -1, _audioStreamIndex = -1;
         private IMFSourceReader _reader;
         private Thread _thread;
         private volatile bool _running;
@@ -41,7 +52,11 @@ namespace LibrePlay.App.Video
 
         public string Url { get; private set; }
 
-        public AirPlayVideoPlayer(Action<byte[], int, int> onFrame) => _onFrame = onFrame;
+        public AirPlayVideoPlayer(Action<byte[], int, int> onFrame, Action<byte[], int> onAudio = null)
+        {
+            _onFrame = onFrame;
+            _onAudio = onAudio;
+        }
 
         public void Start(string url, double startPositionSeconds)
         {
@@ -49,6 +64,7 @@ namespace LibrePlay.App.Video
             Url = url;
             _running = true;
             _rate = 1.0;
+            _videoStreamIndex = -1; _audioStreamIndex = -1;
             _seekTo100ns = (long)(startPositionSeconds * 1e7);
             _thread = new Thread(() => Run(url)) { IsBackground = true, Name = "AirPlayVideoPlayer" };
             _thread.Start();
@@ -107,6 +123,36 @@ namespace LibrePlay.App.Video
                     _reader.SetCurrentMediaType(SourceReaderIndex.FirstVideoStream, outType);
                 }
 
+                // Detect the real stream indices (ReadSample(AnyStream) reports the actual 0-based
+                // index, not the sentinel) and turn on the audio track. The mirroring path gets its
+                // audio over RAOP; a direct-URL video (TikTok /play etc.) carries its audio INSIDE
+                // the stream, so we must decode it here or there is simply no sound. All best-effort:
+                // any failure leaves us video-only exactly as before — audio must never break video.
+                DetectStreams();
+                if (_onAudio != null && _audioStreamIndex >= 0)
+                {
+                    try
+                    {
+                        _reader.SetStreamSelection(SourceReaderIndex.FirstAudioStream, true);
+                        using var aout = MediaFactory.MFCreateMediaType();
+                        aout.Set(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+                        aout.Set(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+                        aout.Set(MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)AudioSampleRate);
+                        aout.Set(MF_MT_AUDIO_NUM_CHANNELS, (uint)AudioChannels);
+                        aout.Set(MF_MT_AUDIO_BITS_PER_SAMPLE, 16u);
+                        aout.Set(MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)(AudioChannels * 2));
+                        aout.Set(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)(AudioSampleRate * AudioChannels * 2));
+                        // SourceReader inserts the decoder + resampler MFTs to hit this PCM target.
+                        _reader.SetCurrentMediaType(SourceReaderIndex.FirstAudioStream, aout);
+                        Log.Info($"AirPlay-video: audio track enabled (stream {_audioStreamIndex} -> PCM {AudioSampleRate}/{AudioChannels}/16)");
+                    }
+                    catch (Exception ex)
+                    {
+                        _audioStreamIndex = -1;
+                        Log.Warn("AirPlay-video: could not enable audio track, playing video only: " + ex.Message);
+                    }
+                }
+
                 using (var cur = _reader.GetCurrentMediaType(SourceReaderIndex.FirstVideoStream))
                 {
                     ulong size = cur.GetUInt64(MF_MT_FRAME_SIZE);
@@ -137,7 +183,7 @@ namespace LibrePlay.App.Video
                     if (seek >= 0)
                     {
                         try { _reader.SetCurrentPosition(seek); } catch { }
-                        try { _reader.Flush(SourceReaderIndex.FirstVideoStream); } catch { }
+                        try { _reader.Flush(SourceReaderIndex.AllStreams); } catch { }
                         firstTs = -1; wall.Restart();
                     }
 
@@ -146,7 +192,10 @@ namespace LibrePlay.App.Video
                     int actualIndex; long ts;
                     try
                     {
-                        sample = _reader.ReadSample(SourceReaderIndex.FirstVideoStream, SourceReaderControlFlag.None,
+                        // Read whichever stream (video or audio) has the next sample by time, so a
+                        // single loop keeps both in order. actualIndex says which stream it came from.
+                        var readFrom = _audioStreamIndex >= 0 ? SourceReaderIndex.AnyStream : SourceReaderIndex.FirstVideoStream;
+                        sample = _reader.ReadSample(readFrom, SourceReaderControlFlag.None,
                             out actualIndex, out flags, out ts);
                     }
                     catch (Exception ex) { Log.Err("AirPlay-video ReadSample failed", ex); break; }
@@ -154,6 +203,15 @@ namespace LibrePlay.App.Video
                     if ((flags & SourceReaderFlag.EndOfStream) != 0) { Log.Info("AirPlay-video end of stream"); break; }
                     if (sample == null) { _stalled = true; Thread.Sleep(5); continue; }
                     _stalled = false;
+
+                    // Audio sample: feed straight to the player's ring (the AudioGraph plays it on
+                    // its own clock) and loop WITHOUT the video pace-sleep, so audio never stalls.
+                    if (_audioStreamIndex >= 0 && actualIndex == _audioStreamIndex)
+                    {
+                        DeliverAudio(sample);
+                        sample.Dispose();
+                        continue;
+                    }
 
                     _position100ns = ts;
                     if (firstTs < 0) { firstTs = ts; wall.Restart(); }
@@ -176,6 +234,46 @@ namespace LibrePlay.App.Video
                 _ready = false;
                 lock (_sync) { try { _reader?.Dispose(); } catch { } _reader = null; }
             }
+        }
+
+        /// <summary>Find the real 0-based indices of the first video and first audio streams by
+        /// walking the native media types. Best-effort; leaves indices at -1 on any failure.</summary>
+        private void DetectStreams()
+        {
+            for (int i = 0; i < 64; i++)
+            {
+                IMFMediaType nt;
+                try { nt = _reader.GetNativeMediaType(i, 0); }
+                catch { break; } // MF_E_INVALIDSTREAMNUMBER: no more streams
+                using (nt)
+                {
+                    Guid major;
+                    try { major = nt.GetGUID(MF_MT_MAJOR_TYPE); } catch { continue; }
+                    if (major == MFMediaType_Video && _videoStreamIndex < 0) _videoStreamIndex = i;
+                    else if (major == MFMediaType_Audio && _audioStreamIndex < 0) _audioStreamIndex = i;
+                }
+            }
+        }
+
+        private void DeliverAudio(IMFSample sample)
+        {
+            if (_onAudio == null) return;
+            try
+            {
+                using var buf = sample.ConvertToContiguousBuffer();
+                buf.Lock(out IntPtr data, out _, out int len);
+                try
+                {
+                    if (len > 0)
+                    {
+                        var pcm = new byte[len];              // ~few KB per sample (Gen0)
+                        Marshal.Copy(data, pcm, 0, len);
+                        _onAudio(pcm, len);                   // interleaved int16 stereo @ 44100
+                    }
+                }
+                finally { buf.Unlock(); }
+            }
+            catch (Exception ex) { Log.Warn("AirPlay-video audio deliver failed: " + ex.Message); }
         }
 
         private unsafe void PresentSample(IMFSample sample)

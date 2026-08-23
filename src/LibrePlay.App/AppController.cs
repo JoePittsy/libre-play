@@ -60,12 +60,22 @@ namespace LibrePlay.App
             };
 
             // AirPlay-video ("AirPlay just this video"): drive a MF URL player into the renderer.
-            _videoPlayer = new Video.AirPlayVideoPlayer((bgra, w, h) => Video.PresentExternalFrame(bgra, w, h));
+            // Direct-URL video carries its audio inside the stream, so the player decodes it and
+            // hands us PCM to play through the same AudioGraph the mirroring path uses.
+            _videoPlayer = new Video.AirPlayVideoPlayer(
+                (bgra, w, h) => Video.PresentExternalFrame(bgra, w, h),
+                (pcm, len) =>
+                {
+                    System.Threading.Interlocked.Increment(ref _pcmPackets);
+                    System.Threading.Interlocked.Add(ref _pcmBytes, len);
+                    _audio.EnqueuePcm16(pcm, len);
+                });
             _receiver.StartVideoRequested += (url, pos) => _dispatcher.BeginInvoke(() =>
             {
                 Log.Info($"AirPlay-video requested: {url}");
                 _pipelineStarted = false;
                 Video.Reset();               // stop the mirroring decoder; video takes the screen
+                _audio.Reset();              // clear any stale mirroring PCM before URL audio starts
                 _videoMode = true;
                 _videoPlayer.Start(url, pos);
                 SetState(ConnectionState.Connected);
