@@ -84,7 +84,7 @@ namespace LibrePlay.App
             Stats.Tick();
             var snap = Stats.Snapshot();
             // If we had a live session but frames stopped for >3s, reset to waiting.
-            if (State == ConnectionState.Connected && snap.MsSinceLastFrame > 3000)
+            if (State == ConnectionState.Connected && snap.MsSinceLastFrame > 5000)
             {
                 _pipelineStarted = false;
                 Video.Reset();     // keep decoder warm; iOS re-sends SPS/IDR on reconnect

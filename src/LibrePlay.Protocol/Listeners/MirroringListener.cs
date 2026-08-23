@@ -121,24 +121,10 @@ namespace AirPlay.Listeners
                                 }
                                 else
                                 {
-                                    // Experimental: large type-5 payloads appear when the screen
-                                    // is static / transitioning (exactly when the picture froze).
-                                    // Try decoding them as video via a FRESH cipher (counter 0) so
-                                    // the type-0 stream is never disturbed. The bad-NAL guard in
-                                    // ProcessVideo discards them harmlessly if they aren't video.
-                                    if (header.PayloadSize > 1000 && session.SpsPps != null && session.Pts.HasValue)
-                                    {
-                                        var dec = DecryptFresh(payload);
-                                        if (dec != null)
-                                        {
-                                            ProtocolDiag.Log($"mirror type=5 (probe) size={header.PayloadSize} firstBytes={FirstHex(dec, 8)}");
-                                            ProcessVideo(dec, session.SpsPps, session.Pts.Value, session.WidthSource ?? 0, session.HeightSource ?? 0);
-                                        }
-                                    }
-                                    else
-                                    {
-                                        ProtocolDiag.Log($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
-                                    }
+                                    // type-5 payloads are not video on the type-0 cipher stream
+                                    // (decrypting them yields garbage), and skipping them never
+                                    // desyncs type-0. They are heartbeats/other; ignore them.
+                                    ProtocolDiag.Log($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
                                 }
                             }
                             catch (Exception e)

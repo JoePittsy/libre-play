@@ -63,8 +63,11 @@ namespace LibrePlay.App.Video
             if (!IsAvailable || _decoder != null) return;
             try
             {
+                // The GPU converter is expensive to build and thread-safe to reuse, so create it
+                // once and keep it across decoder recreations.
+                if (_gpu == null) _gpu = new GpuNv12Converter();
+
                 _decoder = new MfH264Decoder(hintWidth, hintHeight);
-                _gpu = new GpuNv12Converter();
                 if (_gpu.Available)
                 {
                     _decoder.Gpu = _gpu;
@@ -84,10 +87,22 @@ namespace LibrePlay.App.Video
             }
         }
 
-        /// <summary>On disconnect: drop backlog and flush; iOS re-sends SPS/IDR on reconnect.</summary>
+        /// <summary>
+        /// On disconnect: dispose the decoder entirely. A fresh one is created on the next frame.
+        /// Reusing a warm MF decoder across sessions and flushing it from another thread wedged it
+        /// (IMFTransform isn't thread-safe); a fresh decoder per session is clean and reliable, and
+        /// iOS always sends a new SPS+IDR on reconnect.
+        /// </summary>
         public void Reset()
         {
-            _decoder?.Flush();
+            var d = _decoder;
+            _decoder = null;
+            if (d != null)
+            {
+                d.FrameDecoded -= OnFrameDecoded;
+                try { d.Dispose(); } catch (Exception ex) { Log.Err("decoder dispose on reset failed", ex); }
+                Log.Info("decoder disposed on disconnect; will recreate on next frame");
+            }
             _stats.Reset();
         }
 
