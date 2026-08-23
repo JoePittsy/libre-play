@@ -94,5 +94,21 @@ namespace LibrePlay.Tests
             }
             finally { listener.StopAsync().Wait(); }
         }
+
+        [Fact]
+        public void MissingHeadBeyondResendWindow_SkipsGapAndDeliversRest()
+        {
+            var listener = NewListener(57824, 57825);
+            try
+            {
+                // Head (seq 0) missing but a large backlog (1..200) has piled up behind it — well
+                // beyond the resend window. Audio must not stall: skip the gap and deliver the rest,
+                // so playback keeps flowing through packet loss (the TikTok "video, no audio" case).
+                var rb = BufferWith(0, 200, seq => seq != 0);
+                int drained = DrainCount(listener, rb);
+                Assert.True(drained >= 190, $"expected the backlog to drain past the gap, got {drained}");
+            }
+            finally { listener.StopAsync().Wait(); }
+        }
     }
 }

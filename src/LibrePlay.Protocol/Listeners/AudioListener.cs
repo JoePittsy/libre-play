@@ -37,6 +37,27 @@ namespace AirPlay.Listeners
         private readonly object _audioLock = new object();
         private int _cErrors, _dErrors;
 
+        // How many packets may queue behind a missing head before we give up waiting for its
+        // resend and skip the gap. Small = low latency + keeps flowing through loss (good for
+        // lossy streams like TikTok); large = waits longer for perfect audio. ~16 packets of
+        // AAC-ELD (480 samples @ 44100) is ~175ms. Overridable via LIBREPLAY_AUDIO_RESEND.
+        private static readonly int _resendWindow = ResolveResendWindow();
+        private static int ResolveResendWindow()
+        {
+            var s = Environment.GetEnvironmentVariable("LIBREPLAY_AUDIO_RESEND");
+            if (s != null && int.TryParse(s, out var v) && v >= 1 && v <= RAOP_BUFFER_LENGTH) return v;
+            return 16;
+        }
+
+        // RAOP jitter-buffer diagnostics (packets in vs frames delivered/skipped/waited). Static so
+        // the host app can read them without reaching into the per-session listener; one mirroring
+        // audio session is active at a time, and the totals are monotonic like quantaServed.
+        private static long _audioReceived, _audioDelivered, _audioSkipped, _audioWaited;
+        public static long AudioReceived => System.Threading.Interlocked.Read(ref _audioReceived);
+        public static long AudioDelivered => System.Threading.Interlocked.Read(ref _audioDelivered);
+        public static long AudioSkipped => System.Threading.Interlocked.Read(ref _audioSkipped);
+        public static long AudioWaited => System.Threading.Interlocked.Read(ref _audioWaited);
+
         public AudioListener(IRtspReceiver receiver, string sessionId, ushort cport, ushort dport, string aacLibPath) : base(cport, dport)
         {
             _receiver = receiver ?? throw new ArgumentNullException(nameof(receiver));
@@ -160,6 +181,7 @@ namespace AirPlay.Listeners
 
                 if (packet.Length >= 12)
                 {
+                    System.Threading.Interlocked.Increment(ref _audioReceived);
                     bool no_resend = false;
                     byte[] audiobuf;
                     int audiobuflen = 0;
@@ -347,82 +369,58 @@ namespace AirPlay.Listeners
 
         public byte[] RaopBufferDequeue(RaopBuffer raop_buffer, ref int length, ref uint pts, bool noResend)
         {
-            short buflen;
-            RaopBufferEntry entry;
-
-            /* Calculate number of entries in the current buffer */
-            buflen = (short)(raop_buffer.LastSeqNum - raop_buffer.FirstSeqNum + 1);
-
-            /* Cannot dequeue from empty buffer */
-            if (raop_buffer.IsEmpty || buflen <= 0)
+            // Loop so that when we give up on a missing packet we can immediately deliver the next
+            // one that DID arrive, in the same call. Bounded by buflen (FirstSeqNum advances each
+            // skip until it meets a present entry or catches LastSeqNum), so it always terminates.
+            while (true)
             {
-                return null;
-            }
+                short buflen = (short)(raop_buffer.LastSeqNum - raop_buffer.FirstSeqNum + 1);
 
-            /* Get the first buffer entry for inspection */
-            entry = raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH];
-            if (noResend)
-            {
-                /* If we do no resends, always return the first entry */
-                entry.Available = false;
-
-                /* Return entry audio buffer */
-                length = entry.AudioBufferLen;
-                pts = entry.TimeStamp;
-                entry.AudioBufferLen = 0;
-
-                raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH] = entry;
-                raop_buffer.FirstSeqNum += 1;
-
-                return entry.AudioBuffer;
-            }
-            else if (!entry.Available)
-            {
-                /* The head packet is missing. */
-                if (buflen < RAOP_BUFFER_LENGTH)
+                /* Cannot dequeue from an empty / caught-up buffer */
+                if (raop_buffer.IsEmpty || buflen <= 0)
                 {
-                    // Still room in the buffer: wait for the resend. Return NULL so the caller's
-                    // `while (Dequeue() != null)` loop stops for now.
-                    //
-                    // THIS WAS THE 12GB LEAK: the original returned entry.AudioBuffer (non-null)
-                    // WITHOUT advancing FirstSeqNum, so on any lost audio packet the caller looped
-                    // forever, appending a PcmData every iteration until the List<PcmData> backing
-                    // array reached ~12GB (confirmed by heap dump) — while holding _audioLock and
-                    // pegging a core. The comment even said "return nothing"; the code did not.
                     length = 0;
                     return null;
                 }
 
-                // Buffer is full and the head packet still never arrived: give up on it, skip
-                // forward one slot so we don't wedge here permanently, and end this dequeue pass.
+                var entry = raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH];
+
+                if (!noResend && !entry.Available)
+                {
+                    // Head packet is missing. Wait only a SHORT resend window; if more than that
+                    // many packets have already queued up behind it, the resend is not coming, so
+                    // drop the gap and move on. The old code waited until the buffer was full
+                    // (RAOP_BUFFER_LENGTH ~= 11s), so a single lost packet stalled audio for
+                    // seconds -- fine on Balatro's near-lossless stream, but TikTok's lossy
+                    // high-bitrate stream lost packets constantly and audio was mostly dead.
+                    if (buflen <= _resendWindow)
+                    {
+                        length = 0;
+                        _audioWaited++;
+                        return null;                  // hold briefly for the resend
+                    }
+
+                    // Give up on this packet and re-check the next head in the same call.
+                    entry.Available = false;
+                    entry.AudioBufferLen = 0;
+                    raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH] = entry;
+                    raop_buffer.FirstSeqNum += 1;
+                    _audioSkipped++;
+                    continue;
+                }
+
+                // Deliver the head frame (present, or noResend forcing it out).
                 entry.Available = false;
+                length = entry.AudioBufferLen;
+                pts = entry.TimeStamp;
                 entry.AudioBufferLen = 0;
                 raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH] = entry;
                 raop_buffer.FirstSeqNum += 1;
-                length = 0;
-                return null;
+                _audioDelivered++;
+
+                if (noResend) return entry.AudioBuffer;
+                return length > 0 ? entry.AudioBuffer.Take(length).ToArray() : Array.Empty<byte>();
             }
-
-            /* Update buffer and validate entry */
-            if (!entry.Available)
-            {
-                /* Return an empty audio buffer to skip audio */
-                length = entry.AudioBufferSize;
-                Array.Fill<byte>(entry.AudioBuffer, 0, 0, length);
-
-                return entry.AudioBuffer;
-            }
-            entry.Available = false;
-
-            /* Return entry audio buffer */
-            length = entry.AudioBufferLen;
-            pts = entry.TimeStamp;
-            entry.AudioBufferLen = 0;
-
-            raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH] = entry;
-            raop_buffer.FirstSeqNum += 1;
-
-            return entry.AudioBuffer.Take(length).ToArray();
         }
 
         private void RaopBufferFlush(RaopBuffer raop_buffer, int next_seq)

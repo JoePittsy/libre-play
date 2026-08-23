@@ -226,6 +226,12 @@ namespace LibrePlay.App
                         Log.Info($"audio: available={_audio.Available} pcmPackets={System.Threading.Interlocked.Read(ref _pcmPackets)} " +
                                  $"pcmKB={System.Threading.Interlocked.Read(ref _pcmBytes) / 1024} quantaServed={_audio.QuantaServed} " +
                                  $"buffered={_audio.BufferedMs:F0}ms lastErr={_audio.LastQuantumError ?? "none"}");
+                        // RAOP jitter buffer: received vs delivered/skipped/waited exposes packet
+                        // loss and whether the resend-window skip is keeping audio flowing.
+                        Log.Info($"raop: received={AirPlay.Listeners.AudioListener.AudioReceived} " +
+                                 $"delivered={AirPlay.Listeners.AudioListener.AudioDelivered} " +
+                                 $"skipped={AirPlay.Listeners.AudioListener.AudioSkipped} " +
+                                 $"waited={AirPlay.Listeners.AudioListener.AudioWaited}");
                     }
                     catch { }
                 }
