@@ -24,6 +24,17 @@ namespace LibrePlay.App
                 try { Video.MemStress.Run(6000); } catch (Exception ex) { Console.WriteLine("memtest: " + ex); }
                 Environment.Exit(0);
             }
+            if (e.Args.Any(a => string.Equals(a, "--memchurn", StringComparison.OrdinalIgnoreCase)))
+            {
+                // Reproduces the real-device leak that --memtest missed: high-bitrate mirroring
+                // allocates a fresh multi-MB buffer PER FRAME (--memtest reused buffers, so it
+                // never churned the LOH). Proves the churn balloons the heap, and that the valve
+                // (a blocking, LOH-compacting GC above a threshold) bounds it.
+                AllocConsole();
+                try { Video.MemStress.RunLohChurn(frames: 4000, auBytes: 2 * 1024 * 1024); }
+                catch (Exception ex) { Console.WriteLine("memchurn: " + ex); }
+                Environment.Exit(0);
+            }
             Log.Init();
             AirPlay.ProtocolDiag.Sink = Log.Info;   // capture mirroring payload/decrypt diagnostics
 

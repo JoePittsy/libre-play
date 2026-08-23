@@ -172,8 +172,16 @@ namespace AirPlay.Listeners
                         InitAesCbcCipher(session.DecryptedAesKey, session.EcdhShared, session.AesIv);
                         RaopBufferQueue(_raopBuffer, packet, (ushort)dret, session);
 
-                        while ((audiobuf = RaopBufferDequeue(_raopBuffer, ref audiobuflen, ref timestamp, no_resend)) != null)
+                        // Hard cap on frames dequeued per packet. One packet can only ever release
+                        // a handful of buffered frames; a real buffer holds at most RAOP_BUFFER_LENGTH.
+                        // This is belt-and-braces so that no dequeue-state-machine bug can ever again
+                        // spin this loop and balloon pcmOut (the PcmData[] that hit 12GB).
+                        int drained = 0;
+                        while (drained < RAOP_BUFFER_LENGTH &&
+                               (audiobuf = RaopBufferDequeue(_raopBuffer, ref audiobuflen, ref timestamp, no_resend)) != null)
                         {
+                            drained++;
+                            if (audiobuf.Length == 0) continue;   // silence/placeholder: nothing to play
                             pcmOut.Add(new PcmData
                             {
                                 Length = 960,
@@ -370,17 +378,29 @@ namespace AirPlay.Listeners
             }
             else if (!entry.Available)
             {
-                /* Check how much we have space left in the buffer */
+                /* The head packet is missing. */
                 if (buflen < RAOP_BUFFER_LENGTH)
                 {
-                    /* Return nothing and hope resend gets on time */
-                    length = entry.AudioBufferSize;
-                    Array.Fill<byte>(entry.AudioBuffer, 0, 0, length);
-
-                    return entry.AudioBuffer;
+                    // Still room in the buffer: wait for the resend. Return NULL so the caller's
+                    // `while (Dequeue() != null)` loop stops for now.
+                    //
+                    // THIS WAS THE 12GB LEAK: the original returned entry.AudioBuffer (non-null)
+                    // WITHOUT advancing FirstSeqNum, so on any lost audio packet the caller looped
+                    // forever, appending a PcmData every iteration until the List<PcmData> backing
+                    // array reached ~12GB (confirmed by heap dump) — while holding _audioLock and
+                    // pegging a core. The comment even said "return nothing"; the code did not.
+                    length = 0;
+                    return null;
                 }
-                /* Risk of buffer overrun, return empty buffer */
-                return Array.Empty<byte>();
+
+                // Buffer is full and the head packet still never arrived: give up on it, skip
+                // forward one slot so we don't wedge here permanently, and end this dequeue pass.
+                entry.Available = false;
+                entry.AudioBufferLen = 0;
+                raop_buffer.Entries[raop_buffer.FirstSeqNum % RAOP_BUFFER_LENGTH] = entry;
+                raop_buffer.FirstSeqNum += 1;
+                length = 0;
+                return null;
             }
 
             /* Update buffer and validate entry */

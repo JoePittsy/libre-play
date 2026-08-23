@@ -57,7 +57,11 @@ namespace LibrePlay.App.Video
 
         // --- state -------------------------------------------------------------------------
         private readonly IMFTransform _mft;
-        private readonly BlockingCollection<byte[]> _input = new(boundedCapacity: 256);
+        // Kept small on purpose. With high-bitrate video, each access unit can be several MB, so a
+        // deep queue holds hundreds of MB of *live* buffers (the queue was 256 = up to ~1GB). The
+        // decoder keeps up at 60fps in the steady state; this depth only absorbs short jitter, and
+        // present-latest already discards stale frames, so a deeper queue buys nothing but memory.
+        private readonly BlockingCollection<byte[]> _input = new(boundedCapacity: 16);
         private readonly Thread _thread;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private volatile bool _running = true;

@@ -78,6 +78,25 @@ namespace LibrePlay.App
 
             _watchdog = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
             _watchdog.Tick += Watchdog_Tick;
+
+            // The memory valve/telemetry MUST NOT live on the UI dispatcher: while mirroring pegs
+            // the UI thread with WritePixels, a Background-priority DispatcherTimer is starved and
+            // never ticks — which is exactly why the earlier valve only fired AFTER casting stopped
+            // and the heap ran to 12-18GB unchecked in between. A threadpool timer fires regardless
+            // of UI load, so the valve runs during the firehose, when it's actually needed.
+            _memTimer = new System.Threading.Timer(_ => MemTick(), null,
+                TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        }
+
+        private readonly System.Threading.Timer _memTimer;
+        private int _memValveBusy;
+        private static readonly long _memValveThresholdBytes = ResolveMemValveThreshold();
+
+        private static long ResolveMemValveThreshold()
+        {
+            var s = Environment.GetEnvironmentVariable("LIBREPLAY_MEMVALVE_MB");
+            if (s != null && long.TryParse(s, out var mb) && mb >= 0) return mb * 1024 * 1024;
+            return 1024L * 1024 * 1024; // default 1 GB
         }
 
         private readonly Video.AirPlayVideoPlayer _videoPlayer;
@@ -129,43 +148,71 @@ namespace LibrePlay.App
         }
 
         private int _memTick;
+
+        /// <summary>
+        /// Memory valve + telemetry, on a threadpool timer (NOT the UI dispatcher) so it keeps
+        /// firing while the UI thread is saturated by mirroring — the exact window the heap runs
+        /// away in. A heap dump proved the multi-GB is all collectable garbage (a blocking GC drops
+        /// the process from 10.7GB to 103MB instantly), so above a 1GB threshold we do a blocking,
+        /// LOH-compacting collection. Light content (small frames) never crosses the threshold and
+        /// so never pays a GC pause; only heavy video does, trading a brief occasional pause for a
+        /// bounded heap instead of a frozen machine.
+        /// </summary>
+        private void MemTick()
+        {
+            // Re-entrancy guard: a blocking GC can outlast the 1s period.
+            if (System.Threading.Interlocked.Exchange(ref _memValveBusy, 1) == 1) return;
+            try
+            {
+                // Threshold overridable via env var for diagnostics (0 = valve disabled so a heap
+                // dump can capture the real growth). Default 1 GB.
+                long HeapValveBytes = _memValveThresholdBytes;
+                if (HeapValveBytes > 0 && GC.GetTotalMemory(false) > HeapValveBytes)
+                {
+                    try
+                    {
+                        System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                            System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                        long before = GC.GetTotalMemory(false);
+                        GC.Collect(2, GCCollectionMode.Forced, blocking: true);
+                        long after = GC.GetTotalMemory(true);
+                        Log.Info($"mem valve: heap {before / 1048576}MB -> {after / 1048576}MB (blocking LOH-compacting GC)");
+                    }
+                    catch { }
+                }
+
+                // Telemetry every ~10s so a real session's growth curve is captured.
+                if (++_memTick % 10 == 0)
+                {
+                    try
+                    {
+                        var p = System.Diagnostics.Process.GetCurrentProcess(); p.Refresh();
+                        var s2 = Stats.Snapshot();
+                        Log.Info($"mem: workingSet={p.WorkingSet64 / 1048576}MB private={p.PrivateMemorySize64 / 1048576}MB " +
+                                 $"gcHeap={GC.GetTotalMemory(false) / 1048576}MB threads={p.Threads.Count} " +
+                                 $"state={State} videoMode={_videoMode} frames={s2.FramesDecoded}");
+
+                        // Per-generation breakdown localises the growth without an external dump:
+                        // which heap is ballooning (Gen2 = promoted/rooted, LOH = big arrays, POH =
+                        // pinned) tells us the object shape. Also log the total allocation rate.
+                        var gi = GC.GetGCMemoryInfo();
+                        var gens = gi.GenerationInfo;
+                        string genStr = "";
+                        string[] names = { "gen0", "gen1", "gen2", "loh", "poh" };
+                        for (int i = 0; i < gens.Length && i < names.Length; i++)
+                            genStr += $" {names[i]}={gens[i].SizeAfterBytes / 1048576}MB";
+                        Log.Info($"gc: heapSize={gi.HeapSizeBytes / 1048576}MB frag={gi.FragmentedBytes / 1048576}MB" +
+                                 genStr + $" allocated={GC.GetTotalAllocatedBytes(false) / 1048576}MB gen2coll={GC.CollectionCount(2)}");
+                    }
+                    catch { }
+                }
+            }
+            finally { System.Threading.Interlocked.Exchange(ref _memValveBusy, 0); }
+        }
+
         private void Watchdog_Tick(object sender, EventArgs e)
         {
             Stats.Tick();
-
-            // Memory safety valve. The live set is tiny, but 60fps LOH-sized video buffers can
-            // out-run the GC and let the heap balloon transiently. If the managed heap climbs past
-            // a generous ceiling, force a compacting LOH collection. This only ever fires under a
-            // real burst (e.g. an orientation change), never in the steady-state present path, so
-            // it can't reintroduce frame latency. It is a hard backstop against the runaway growth
-            // that made the machine unusable — bytes, not just a hope the GC keeps up.
-            const long HeapValveBytes = 600L * 1024 * 1024;
-            if (GC.GetTotalMemory(false) > HeapValveBytes)
-            {
-                try
-                {
-                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
-                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-                    GC.Collect(2, GCCollectionMode.Forced, blocking: false);
-                    Log.Info($"mem valve: heap exceeded {HeapValveBytes / 1048576}MB, forced LOH-compacting GC");
-                }
-                catch { }
-            }
-
-            // Memory telemetry every ~10s so a long real session's growth curve is captured
-            // (working set vs GC heap tells us managed-vs-native; correlate with state/frames).
-            if (++_memTick % 10 == 0)
-            {
-                try
-                {
-                    var p = System.Diagnostics.Process.GetCurrentProcess(); p.Refresh();
-                    var s2 = Stats.Snapshot();
-                    Log.Info($"mem: workingSet={p.WorkingSet64 / 1048576}MB private={p.PrivateMemorySize64 / 1048576}MB " +
-                             $"gcHeap={GC.GetTotalMemory(false) / 1048576}MB threads={p.Threads.Count} " +
-                             $"state={State} audioMode={_videoMode} frames={s2.FramesDecoded}");
-                }
-                catch { }
-            }
 
             var snap = Stats.Snapshot();
             // Video playback controls its own lifecycle (via /stop); don't reset under it.
@@ -190,6 +237,7 @@ namespace LibrePlay.App
         public void Dispose()
         {
             try { _watchdog.Stop(); } catch { }
+            try { _memTimer?.Dispose(); } catch { }
             try { _cts.Cancel(); } catch { }
             try { _receiver.StopMdns(); } catch { }
             try { _videoPlayer.Dispose(); } catch { }
