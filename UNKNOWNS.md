@@ -21,29 +21,26 @@ SteeBono, while the actual pair-setup public key is derived from the fixed seed
 stricter iOS build could reject the receiver. Fix if needed: derive the TXT `pk`
 from the real Ed25519 public key.
 
-## 3. Pixel-accurate H.264 decode and on-screen rendering  — UNVERIFIED
-The decode/render path (WinRT MediaStreamSource + MediaPlayer frame server →
-D3D11 texture → WriteableBitmap) **compiles and initialises** on this machine
-(the D3D11 device + pipeline self-test passes on the NVIDIA GPU), but no frame
-has ever been decoded to pixels, because there was no decodable 1080p stream to
-feed it (the synthetic stream carries filler slice data to exercise crypto +
-framing, not a real encoder output). Unknowns within this:
-  - Whether `MediaStreamSource` accepts our in-band-SPS/PPS Annex-B samples and
-    the timestamp/duration scheme without stalling.
-  - Whether `CopyFrameToVideoSurface` + the D3D11→WriteableBitmap readback shows
-    a correct, non-torn image, and at acceptable cost at 1080p60.
-  - Colour/stride correctness of the BGRA copy.
+## 3. H.264 decode  — NOW VERIFIED (decode) / rendering colour still to eyeball
+The decode path was reworked to drive the **Media Foundation H.264 decoder MFT
+directly** (no WinRT MediaPlayer frame server — that path stalled its
+presentation clock after ~7-9s on a real device; see NOTES). The `--selftest`
+now **encodes real H.264 with Windows' encoder MFT and decodes it back through
+the app's exact decode path**, asserting continuous decoded frames at the right
+size with non-trivial pixels (~11 ms latency). So decode itself is verified on
+this machine. What a real device still exercises for the first time:
+  - Whether iOS's actual H.264 (its specific SPS/PPS, long P-frame GOPs) decodes
+    as cleanly as the encoder-round-trip stream (very likely — same decoder).
+  - Colour fidelity: the NV12→BGRA conversion assumes BT.709 limited-range. If
+    iOS mirrors as full-range or BT.601 the colours will look slightly off
+    (easy tweak in `MfH264Decoder.ConvertNv12ToBgra`).
 
-## 4. End-to-end decode latency and the 250ms → Vortice decision  — NOT MEASURED
-The brief says to measure MediaStreamSource latency and switch to a Vortice
-MediaFoundation + D3D11 renderer if it exceeds 250ms, and to report both numbers.
-I could measure only the **protocol-path** latency (arrival → decrypt → Annex-B
-reframe): **~33 ms** on loopback. The **decode + present** latency cannot be
-measured without a real decodable stream, so the 250ms comparison could not be
-made autonomously and the Vortice fallback was **not** built (it is scaffolded in
-intent only — see DECISIONS.md). The in-app diagnostics panel shows a live
-"Decode lat" figure that becomes meaningful the moment a real device streams;
-that is the number to read during your test.
+## 4. End-to-end decode latency  — measured in the self-test
+Decode latency through the real path measures ~7-27 ms per frame in the
+encoder→decoder self-test, and protocol-path latency (arrival → decrypt →
+reframe) is ~33 ms on loopback — both far under the brief's 250 ms threshold, so
+no fallback renderer was needed. The diagnostics panel shows live decode latency
+during a real session.
 
 ## 5. FairPlay acceptance by a live device
 OmgHax key **unwrap** is proven against 20 reference vectors, but a real

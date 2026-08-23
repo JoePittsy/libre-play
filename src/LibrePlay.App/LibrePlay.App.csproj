@@ -22,11 +22,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Video decode uses the WinRT MediaStreamSource + MediaPlayer frame server (the H.264
-         decoder MFT is handled internally by Windows). Vortice gives us the D3D11 device and
-         the DXGI surface needed to bridge decoded frames into a WPF D3DImage. -->
-    <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
-    <PackageReference Include="Vortice.DXGI" Version="3.6.2" />
+    <!-- Video decode drives the Media Foundation H.264 decoder MFT directly (the WinRT
+         MediaPlayer frame-server stalled its presentation clock on live streams). -->
+    <PackageReference Include="Vortice.MediaFoundation" Version="3.6.2" />
     <PackageReference Include="Serilog" Version="4.1.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="9.0.0" />

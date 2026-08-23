@@ -1,0 +1,348 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using SharpGen.Runtime;
+using Vortice.MediaFoundation;
+
+namespace LibrePlay.App.Video
+{
+    /// <summary>
+    /// Synchronous Media Foundation H.264 decoder, driven directly (no MediaPlayer, no
+    /// MediaStreamSource, no frame server, no presentation clock). Annex-B access units go in
+    /// via <see cref="Enqueue"/>; decoded frames come out as BGRA byte[] via
+    /// <see cref="FrameDecoded"/> the moment the decoder produces them.
+    ///
+    /// This replaces the WinRT frame-server path, whose VideoFrameAvailable event was observed
+    /// (real-device logs) to stop firing after ~7-9s while the decoder kept consuming samples —
+    /// an unfixable presentation-clock stall. Here there is no clock to stall: decode → present.
+    /// </summary>
+    public sealed class MfH264Decoder : IDisposable
+    {
+        // --- Media Foundation constants (documented) --------------------------------------
+        private static readonly Guid CLSID_MSH264Decoder = new("62CE7E72-4C71-4D20-B15D-452831A87D9D");
+        private static readonly Guid IID_IMFTransform = new("BF94C121-5B05-4E6F-8000-BA598961414D");
+
+        private static readonly Guid MF_MT_MAJOR_TYPE = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
+        private static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
+        private static readonly Guid MFMediaType_Video = new("73646976-0000-0010-8000-00AA00389B71");
+        private static readonly Guid MFVideoFormat_H264 = new("34363248-0000-0010-8000-00AA00389B71");
+        private static readonly Guid MFVideoFormat_NV12 = new("3231564E-0000-0010-8000-00AA00389B71");
+        private static readonly Guid MF_MT_FRAME_SIZE = new("1652c33d-d6b2-4012-b834-72030849a37d");
+        private static readonly Guid MF_MT_FRAME_RATE = new("c459a2e8-3d2c-4e44-b132-fee5156c7bb0");
+        private static readonly Guid MF_MT_INTERLACE_MODE = new("e2724bb8-e676-4806-b4b2-a8d6efb44ccd");
+        private static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
+        private static readonly Guid CODECAPI_AVLowLatencyMode = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
+
+        private const int MF_E_TRANSFORM_NEED_MORE_INPUT = unchecked((int)0xC00D6D72);
+        private const int MF_E_TRANSFORM_STREAM_CHANGE = unchecked((int)0xC00D6D61);
+        private const int MF_E_NOTACCEPTING = unchecked((int)0xC00D36B5);
+        private const int MFT_OUTPUT_STREAM_PROVIDES_SAMPLES = 0x100;
+
+        [DllImport("ole32.dll")]
+        private static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, ref Guid riid, out IntPtr ppv);
+        private const uint CLSCTX_INPROC_SERVER = 1;
+
+        private static int _mfStarted;
+        private static void EnsureMfStartup()
+        {
+            if (Interlocked.Exchange(ref _mfStarted, 1) == 0)
+            {
+                MediaFactory.MFStartup(true).CheckError();
+            }
+        }
+
+        // --- state -------------------------------------------------------------------------
+        private readonly IMFTransform _mft;
+        private readonly BlockingCollection<byte[]> _input = new(boundedCapacity: 256);
+        private readonly Thread _thread;
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private volatile bool _running = true;
+
+        private IMFSample _outSample;       // reused when the MFT does not provide samples
+        private IMFMediaBuffer _outBuffer;
+        private bool _mftProvidesSamples;
+        private int _width, _height, _stride;
+        private byte[] _bgra;
+        private long _framesOut;
+
+        /// <summary>(bgraPixels, width, height, latencyMs) — raised on the decode thread.</summary>
+        public event Action<byte[], int, int, double> FrameDecoded;
+
+        public MfH264Decoder(int hintWidth, int hintHeight)
+        {
+            EnsureMfStartup();
+
+            var clsid = CLSID_MSH264Decoder;
+            var iid = IID_IMFTransform;
+            int hr = CoCreateInstance(ref clsid, IntPtr.Zero, CLSCTX_INPROC_SERVER, ref iid, out IntPtr ptr);
+            if (hr != 0) throw new COMException("CoCreateInstance(MSH264DecoderMFT) failed", hr);
+            _mft = new IMFTransform(ptr);
+
+            try { _mft.Attributes?.Set(CODECAPI_AVLowLatencyMode, 1u); }
+            catch (Exception ex) { Log.Warn("low-latency mode not set: " + ex.Message); }
+
+            // Input type: H.264 Annex-B elementary stream (the MS decoder takes start-code
+            // format with in-band SPS/PPS when subtype is H264).
+            using (var inType = MediaFactory.MFCreateMediaType())
+            {
+                inType.Set(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+                inType.Set(MF_MT_SUBTYPE, MFVideoFormat_H264);
+                if (hintWidth > 0 && hintHeight > 0)
+                    inType.Set(MF_MT_FRAME_SIZE, ((ulong)(uint)hintWidth << 32) | (uint)hintHeight);
+                inType.Set(MF_MT_FRAME_RATE, ((ulong)60 << 32) | 1);
+                inType.Set(MF_MT_INTERLACE_MODE, 2u); // progressive
+                _mft.SetInputType(0, inType, 0);
+            }
+            NegotiateOutputType();
+
+            _mft.ProcessMessage(TMessageType.MessageNotifyBeginStreaming, UIntPtr.Zero);
+            _mft.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero);
+
+            _thread = new Thread(DecodeLoop) { IsBackground = true, Name = "MfH264Decode" };
+            _thread.Start();
+            Log.Info($"MF H.264 decoder created (hint {hintWidth}x{hintHeight})");
+        }
+
+        /// <summary>Create + configure + destroy a decoder to prove the stack is available.</summary>
+        public static bool Probe(out string error)
+        {
+            try
+            {
+                using var d = new MfH264Decoder(1280, 720);
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        public void Enqueue(byte[] annexB)
+        {
+            if (!_running || annexB == null || annexB.Length == 0) return;
+            // Bounded queue: if the decoder is behind, block briefly rather than drop —
+            // dropping H.264 reference frames freezes the picture until the next IDR.
+            _input.TryAdd(annexB, 200);
+        }
+
+        public void Flush()
+        {
+            while (_input.TryTake(out _)) { }
+            try { _mft.ProcessMessage(TMessageType.MessageCommandFlush, UIntPtr.Zero); } catch { }
+            try { _mft.ProcessMessage(TMessageType.MessageNotifyStartOfStream, UIntPtr.Zero); } catch { }
+        }
+
+        // --- decode loop ---------------------------------------------------------------------
+        private void DecodeLoop()
+        {
+            while (_running)
+            {
+                byte[] au;
+                try { if (!_input.TryTake(out au, 250)) continue; }
+                catch (ObjectDisposedException) { break; }
+
+                try
+                {
+                    FeedInput(au);
+                    DrainOutputs();
+                }
+                catch (Exception ex)
+                {
+                    Log.Err("decode loop error", ex);
+                }
+            }
+        }
+
+        private void FeedInput(byte[] au)
+        {
+            using var buffer = MediaFactory.MFCreateMemoryBuffer(au.Length);
+            buffer.Lock(out IntPtr dst, out _, out _);
+            Marshal.Copy(au, 0, dst, au.Length);
+            buffer.Unlock();
+            buffer.CurrentLength = au.Length;
+
+            using var sample = MediaFactory.MFCreateSample();
+            sample.AddBuffer(buffer);
+            sample.SampleTime = _clock.Elapsed.Ticks;      // TimeSpan ticks are 100ns units
+            sample.SampleDuration = TimeSpan.FromMilliseconds(16).Ticks;
+
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    _mft.ProcessInput(0, sample, 0);
+                    return;
+                }
+                catch (SharpGenException ex) when (ex.ResultCode.Code == MF_E_NOTACCEPTING)
+                {
+                    DrainOutputs();                          // make room, then retry
+                }
+            }
+            Log.Warn("decoder refused input 3x; frame skipped");
+        }
+
+        private void DrainOutputs()
+        {
+            while (_running)
+            {
+                // Reset the reused buffer's CurrentLength before every call: after a successful
+                // ProcessOutput it holds the previous frame's length, and the decoder treats a
+                // "full" buffer as having no room, failing with E_FAIL.
+                if (!_mftProvidesSamples && _outBuffer != null) _outBuffer.CurrentLength = 0;
+
+                var db = new OutputDataBuffer
+                {
+                    StreamID = 0,
+                    Sample = _mftProvidesSamples ? null : _outSample,
+                    Status = 0,
+                    Events = null,
+                };
+
+                Result r = _mft.ProcessOutput(ProcessOutputFlags.None, 1, ref db, out _);
+
+                if (r.Code == MF_E_TRANSFORM_NEED_MORE_INPUT)
+                {
+                    db.Events?.Dispose();
+                    return;
+                }
+                if (r.Code == MF_E_TRANSFORM_STREAM_CHANGE)
+                {
+                    db.Events?.Dispose();
+                    NegotiateOutputType();
+                    continue;
+                }
+                if (r.Failure)
+                {
+                    db.Events?.Dispose();
+                    Log.Warn($"ProcessOutput failed: 0x{r.Code:X8}");
+                    return;
+                }
+
+                var produced = db.Sample;
+                if (produced != null)
+                {
+                    EmitFrame(produced);
+                    if (_mftProvidesSamples) produced.Dispose();
+                }
+                db.Events?.Dispose();
+            }
+        }
+
+        private void NegotiateOutputType()
+        {
+            // Pick NV12 from the decoder's available output types and read the real geometry.
+            for (int i = 0; ; i++)
+            {
+                IMFMediaType t;
+                try { t = _mft.GetOutputAvailableType(0, i); }
+                catch (SharpGenException) { throw new InvalidOperationException("decoder offers no NV12 output type"); }
+
+                using (t)
+                {
+                    if (t.GetGUID(MF_MT_SUBTYPE) != MFVideoFormat_NV12) continue;
+                    _mft.SetOutputType(0, t, 0);
+
+                    ulong size = t.GetUInt64(MF_MT_FRAME_SIZE);
+                    _width = (int)(size >> 32);
+                    _height = (int)(size & 0xFFFFFFFF);
+                    _stride = _width;
+                    try { _stride = (int)t.GetUInt32(MF_MT_DEFAULT_STRIDE); } catch { }
+                    if (_stride <= 0) _stride = _width;
+                    break;
+                }
+            }
+
+            var info = _mft.GetOutputStreamInfo(0);
+            _mftProvidesSamples = (info.Flags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) != 0;
+
+            _outSample?.Dispose(); _outSample = null;
+            _outBuffer?.Dispose(); _outBuffer = null;
+            if (!_mftProvidesSamples)
+            {
+                int cb = info.Size > 0 ? info.Size : _stride * _height * 3 / 2;
+                _outBuffer = MediaFactory.MFCreateAlignedMemoryBuffer(cb, info.Alignment > 0 ? info.Alignment - 1 : 15);
+                _outSample = MediaFactory.MFCreateSample();
+                _outSample.AddBuffer(_outBuffer);
+            }
+
+            _bgra = new byte[_width * _height * 4];
+            Log.Info($"decoder output negotiated: {_width}x{_height} stride={_stride} providesSamples={_mftProvidesSamples}");
+        }
+
+        private void EmitFrame(IMFSample sample)
+        {
+            long sampleTime = 0;
+            try { sampleTime = sample.SampleTime; } catch { }
+
+            using var buf = sample.ConvertToContiguousBuffer();
+            buf.Lock(out IntPtr data, out _, out int len);
+            try
+            {
+                ConvertNv12ToBgra(data, len);
+            }
+            finally { buf.Unlock(); }
+
+            double latencyMs = sampleTime > 0
+                ? Math.Max(0, (_clock.Elapsed.Ticks - sampleTime) / (double)TimeSpan.TicksPerMillisecond)
+                : 0;
+
+            long n = ++_framesOut;
+            if (n <= 3 || n % 300 == 0) Log.Info($"decoded frame #{n} {_width}x{_height} ({latencyMs:F1} ms)");
+            FrameDecoded?.Invoke(_bgra, _width, _height, latencyMs);
+        }
+
+        private unsafe void ConvertNv12ToBgra(IntPtr nv12, int len)
+        {
+            int w = _width, h = _height, stride = _stride;
+            // The decoder may allocate height-aligned planes; the UV plane always starts at
+            // 2/3 of the (stride-aligned) buffer, which is robust to that alignment.
+            int uvOffset = (len / 3) * 2;
+            byte* yPlane = (byte*)nv12;
+            byte* uvPlane = yPlane + uvOffset;
+            byte[] outBuf = _bgra;
+
+            fixed (byte* outPtr = outBuf)
+            {
+                byte* op = outPtr;
+                Parallel.For(0, h, y =>
+                {
+                    byte* yRow = yPlane + y * stride;
+                    byte* uvRow = uvPlane + (y / 2) * stride;
+                    byte* dst = op + y * w * 4;
+                    for (int x = 0; x < w; x++)
+                    {
+                        // BT.709 limited-range YUV -> full-range BGRA (screen content from iOS).
+                        int Y = yRow[x] - 16;
+                        int U = uvRow[x & ~1] - 128;
+                        int V = uvRow[(x & ~1) + 1] - 128;
+                        int y1 = 1192 * Y;                       // 1.164 << 10
+                        int r = (y1 + 1836 * V) >> 10;           // 1.793
+                        int g = (y1 - 218 * U - 547 * V) >> 10;  // 0.213 / 0.533
+                        int b = (y1 + 2163 * U) >> 10;           // 2.112
+                        dst[0] = (byte)(b < 0 ? 0 : b > 255 ? 255 : b);
+                        dst[1] = (byte)(g < 0 ? 0 : g > 255 ? 255 : g);
+                        dst[2] = (byte)(r < 0 ? 0 : r > 255 ? 255 : r);
+                        dst[3] = 255;
+                        dst += 4;
+                    }
+                });
+            }
+        }
+
+        public void Dispose()
+        {
+            _running = false;
+            try { _input.CompleteAdding(); } catch { }
+            if (_thread != null && _thread.IsAlive) _thread.Join(1000);
+            _outSample?.Dispose();
+            _outBuffer?.Dispose();
+            _mft?.Dispose();
+            _input.Dispose();
+        }
+    }
+}
