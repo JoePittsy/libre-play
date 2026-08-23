@@ -1,97 +1,134 @@
 <Window x:Class="LibrePlay.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LibrePlay" Height="720" Width="1080"
-        Background="#0E0E12" WindowStartupLocation="Manual">
-    <Window.Resources>
-        <Style TargetType="Button">
-            <Setter Property="Background" Value="#23232B"/>
-            <Setter Property="Foreground" Value="#E6E6EE"/>
-            <Setter Property="BorderBrush" Value="#33333F"/>
-            <Setter Property="Padding" Value="10,5"/>
-            <Setter Property="Margin" Value="0,0,6,0"/>
-        </Style>
-        <Style TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#D8D8E4"/>
-        </Style>
-        <Style x:Key="Hdr" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#8A8AF0"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Margin" Value="0,10,0,4"/>
-        </Style>
-    </Window.Resources>
+        Title="LibrePlay" Width="430" Height="768" MinWidth="390" MinHeight="560"
+        Background="{StaticResource Bg}" WindowStartupLocation="Manual"
+        WindowStyle="None" ResizeMode="CanResize"
+        FontFamily="{StaticResource UiFontText}"
+        SnapsToDevicePixels="True" UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="46" ResizeBorderThickness="6" CornerRadius="0"
+                      GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
 
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="46"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-        </Grid.ColumnDefinitions>
 
-        <!-- Toolbar -->
-        <DockPanel Grid.Row="0" Grid.ColumnSpan="2" Background="#16161C" LastChildFill="False">
-            <Button x:Name="BtnFullscreen" Content="Fullscreen (F11)" Click="OnFullscreen" Margin="8,6,6,6"/>
-            <Button x:Name="BtnRotate" Content="Rotate ⟳" Click="OnRotate" Margin="0,6,6,6"/>
-            <CheckBox x:Name="ChkTop" Content="Always on top" Foreground="#D8D8E4"
-                      VerticalAlignment="Center" Margin="4,0,12,0" Click="OnAlwaysOnTop"/>
-            <Button x:Name="BtnDiag" Content="Diagnostics ▸" Click="OnToggleDiag" Margin="0,6,8,6"/>
-            <TextBlock x:Name="TxtStatus" Text="Starting…" VerticalAlignment="Center"
-                       Foreground="#9A9AA8" Margin="8,0"/>
-        </DockPanel>
-
-        <!-- Video area -->
-        <Grid Grid.Row="1" Grid.Column="0" Background="Black">
-            <Image x:Name="VideoImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="LowQuality"/>
-            <StackPanel x:Name="Overlay" HorizontalAlignment="Center" VerticalAlignment="Center">
-                <TextBlock Text="LibrePlay" FontSize="34" HorizontalAlignment="Center" Foreground="#6E6EE0"/>
-                <TextBlock x:Name="OverlayText" FontSize="16" HorizontalAlignment="Center"
-                           Foreground="#9A9AA8" Margin="0,10,0,0"
-                           Text="Waiting for an iPhone… open Control Centre ▸ Screen Mirroring ▸ LibrePlay"/>
+        <!-- ======== Title bar ======== -->
+        <Grid Grid.Row="0">
+            <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
+                <Ellipse Width="10" Height="10" Fill="{StaticResource Accent}" Margin="0,1,8,0"/>
+                <TextBlock Text="LibrePlay" FontFamily="{StaticResource UiFont}" FontSize="14"
+                           FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        Margin="0,0,8,0" WindowChrome.IsHitTestVisibleInChrome="True">
+                <Button Style="{StaticResource IconButton}" Content="&#xE921;" ToolTip="Minimise"
+                        Click="OnMinimize"/>
+                <Button Style="{StaticResource IconButton}" Content="&#xE8BB;" ToolTip="Close"
+                        Click="OnClose" FontSize="10"/>
             </StackPanel>
         </Grid>
 
-        <!-- Diagnostics panel -->
-        <Border x:Name="DiagPanel" Grid.Row="1" Grid.Column="1" Width="340" Background="#14141A"
-                BorderBrush="#22222C" BorderThickness="1,0,0,0">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,6,12,12">
-                <StackPanel>
-                    <TextBlock Text="Diagnostics" FontSize="16" FontWeight="Bold" Foreground="#B8B8F0" Margin="0,6,0,2"/>
+        <!-- ======== Content ======== -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0">
+            <StackPanel Margin="16,4,16,16">
 
-                    <TextBlock Text="Network adapter" Style="{StaticResource Hdr}"/>
-                    <ComboBox x:Name="CmbAdapter" SelectionChanged="OnAdapterChanged"/>
+                <!-- Hero: status -->
+                <Border Style="{StaticResource CardStyle}" Padding="16,22,16,20">
+                    <StackPanel HorizontalAlignment="Center">
+                        <!-- pulsing beacon -->
+                        <Grid Width="72" Height="72" HorizontalAlignment="Center">
+                            <Ellipse x:Name="HeroRing" Width="20" Height="20" Stroke="{StaticResource Accent}"
+                                     StrokeThickness="2" Opacity="0.8" RenderTransformOrigin="0.5,0.5">
+                                <Ellipse.RenderTransform>
+                                    <ScaleTransform x:Name="HeroRingScale" ScaleX="1" ScaleY="1"/>
+                                </Ellipse.RenderTransform>
+                            </Ellipse>
+                            <Ellipse x:Name="HeroDot" Width="14" Height="14" Fill="{StaticResource Accent}">
+                                <Ellipse.Effect>
+                                    <DropShadowEffect x:Name="HeroGlow" Color="#7C7CF0" BlurRadius="18"
+                                                      ShadowDepth="0" Opacity="0.8"/>
+                                </Ellipse.Effect>
+                            </Ellipse>
+                        </Grid>
+                        <TextBlock x:Name="TxtHeroTitle" Text="Ready to connect" FontFamily="{StaticResource UiFont}"
+                                   FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"
+                                   HorizontalAlignment="Center" Margin="0,14,0,0"/>
+                        <TextBlock x:Name="TxtHeroSub" Style="{StaticResource Secondary}" TextAlignment="Center"
+                                   HorizontalAlignment="Center" Margin="12,6,12,0"
+                                   Text="On your iPhone: Control Centre  ›  Screen Mirroring  ›  LibrePlay"/>
+                        <Button x:Name="BtnOpenViewer" Style="{StaticResource AccentButton}" Content="Show screen"
+                                Margin="0,14,0,0" Visibility="Collapsed" Click="OnOpenViewer"
+                                HorizontalAlignment="Center" Padding="18,7"/>
+                    </StackPanel>
+                </Border>
 
-                    <TextBlock Text="Network profile" Style="{StaticResource Hdr}"/>
-                    <TextBlock x:Name="TxtProfile" TextWrapping="Wrap" Text="…"/>
-                    <Button x:Name="BtnFixProfile" Content="Set to Private" Click="OnFixProfile"
-                            Margin="0,6,0,0" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                <!-- Receiver settings -->
+                <TextBlock Text="RECEIVER" Style="{StaticResource SectionTitle}" Margin="4,14,0,8"/>
+                <Border Style="{StaticResource CardStyle}" Padding="12">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Name" Style="{StaticResource Body}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                            <TextBox x:Name="TxtName" Grid.Column="1" Style="{StaticResource ModernTextBox}"
+                                     TextChanged="OnNameChanged"/>
+                            <Button x:Name="BtnApplyName" Grid.Column="2" Style="{StaticResource AccentButton}"
+                                    Content="Apply" Margin="8,0,0,0" Visibility="Collapsed" Click="OnApplyName"/>
+                        </Grid>
+                        <Grid Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Network" Style="{StaticResource Body}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                            <ComboBox x:Name="CmbAdapter" Grid.Column="1" Style="{StaticResource ModernCombo}"
+                                      SelectionChanged="OnAdapterChanged"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
 
-                    <TextBlock Text="VPN / virtual adapters" Style="{StaticResource Hdr}"/>
-                    <TextBlock x:Name="TxtVpn" TextWrapping="Wrap" Text="…"/>
+                <!-- Health checks -->
+                <Grid Margin="4,14,0,8">
+                    <TextBlock Text="CHECKS" Style="{StaticResource SectionTitle}" Margin="0"/>
+                    <Button x:Name="BtnRefresh" Style="{StaticResource IconButton}" Content="&#xE72C;"
+                            ToolTip="Re-run checks" HorizontalAlignment="Right" Margin="0,-8,0,0"
+                            Width="28" Height="24" Click="OnRefreshDiag"/>
+                </Grid>
+                <Border Style="{StaticResource CardStyle}" Padding="6">
+                    <StackPanel x:Name="ChecksPanel"/>
+                </Border>
 
-                    <TextBlock Text="Firewall" Style="{StaticResource Hdr}"/>
-                    <TextBlock x:Name="TxtFirewall" TextWrapping="Wrap" Text="…"/>
-                    <Button x:Name="BtnFirewall" Content="Create firewall rules" Click="OnCreateFirewall"
-                            Margin="0,6,0,0" HorizontalAlignment="Left"/>
+                <!-- FairPlay / DRM notice -->
+                <Border x:Name="FairPlayNotice" Background="#221A1A" BorderBrush="#4A2A2A" BorderThickness="1"
+                        CornerRadius="12" Padding="12" Margin="0,12,0,0" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                   Foreground="{StaticResource Warn}" FontSize="16" Margin="2,2,10,0"/>
+                        <TextBlock Style="{StaticResource Secondary}" Foreground="#D8B8B8" MaxWidth="320"
+                                   Text="Seeing a black screen? That app's content is DRM-protected (Netflix, Disney+, Apple TV). iOS mirrors it as black on purpose — LibrePlay is working correctly."/>
+                    </StackPanel>
+                </Border>
 
-                    <TextBlock Text="Live stream" Style="{StaticResource Hdr}"/>
-                    <TextBlock x:Name="TxtStats" TextWrapping="Wrap" FontFamily="Consolas" Text="No stream."/>
-
-                    <Border x:Name="FairPlayNotice" Background="#3A2020" BorderBrush="#7A3030"
-                            BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,10,0,0"
-                            Visibility="Collapsed">
-                        <TextBlock TextWrapping="Wrap" Foreground="#F0C0C0"
-                                   Text="Black screen? This looks like FairPlay-protected content (Netflix, Disney+, Apple TV, etc.). Those apps deliberately mirror as a black screen — LibrePlay is working; the content is DRM-protected."/>
-                    </Border>
-
-                    <TextBlock Text="Video pipeline" Style="{StaticResource Hdr}"/>
-                    <TextBlock x:Name="TxtVideo" TextWrapping="Wrap" Text="…"/>
-
-                    <Button x:Name="BtnRefresh" Content="Refresh diagnostics" Click="OnRefreshDiag" Margin="0,14,0,0" HorizontalAlignment="Left"/>
-                </StackPanel>
-            </ScrollViewer>
-        </Border>
+                <!-- Footer -->
+                <Grid Margin="4,14,4,0">
+                    <TextBlock x:Name="TxtVersion" Style="{StaticResource Secondary}" Foreground="{StaticResource TextTertiary}"
+                               Text="LibrePlay" VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                        <Button x:Name="BtnLog" Style="{StaticResource ModernButton}" Content="Open log"
+                                Padding="10,4" FontSize="11" Click="OnOpenLog"/>
+                    </StackPanel>
+                </Grid>
+                <TextBlock x:Name="TxtStatus" Style="{StaticResource Secondary}" Foreground="{StaticResource TextTertiary}"
+                           Margin="4,8,0,0" Text=""/>
+            </StackPanel>
+        </ScrollViewer>
     </Grid>
 </Window>

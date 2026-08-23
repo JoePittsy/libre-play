@@ -17,6 +17,8 @@ namespace LibrePlay.App.Settings
         public string DeviceName { get; set; } = "LibrePlay";
         public bool FirewallSetupDone { get; set; } = false;
         public int RotationDegrees { get; set; } = 0; // 0/90/180/270
+        public double ViewerLeft { get; set; } = double.NaN;   // standalone screen window
+        public double ViewerTop { get; set; } = double.NaN;
 
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LibrePlay");

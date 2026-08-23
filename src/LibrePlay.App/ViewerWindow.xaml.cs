@@ -1,0 +1,195 @@
+using System;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using LibrePlay.App.Settings;
+
+namespace LibrePlay.App
+{
+    /// <summary>
+    /// The phone. A borderless, aspect-locked window containing nothing but the mirrored
+    /// screen — drag anywhere to move, resize from any edge (aspect ratio is preserved),
+    /// double-click or F11 for fullscreen, controls fade in on hover. Closing it only hides
+    /// it (the stream keeps running); the hub re-opens it.
+    /// </summary>
+    public partial class ViewerWindow : Window
+    {
+        private readonly AppSettings _settings;
+        private bool _isFullscreen;
+        private Rect _preFullscreenBounds;
+        private double _aspect = 9.0 / 19.5;      // width / height, incl. rotation
+        private int _srcW, _srcH;
+
+        public event Action RotateRequested;
+
+        public ViewerWindow(AppSettings settings)
+        {
+            _settings = settings;
+            InitializeComponent();
+            Ui.WindowFx.Apply(this);
+
+            MouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ClickCount == 2) { ToggleFullscreen(); return; }
+                if (!_isFullscreen) { try { DragMove(); } catch { } }
+            };
+            KeyDown += (s, e) =>
+            {
+                if (e.Key == Key.F11) ToggleFullscreen();
+                else if (e.Key == Key.Escape && _isFullscreen) ToggleFullscreen();
+            };
+            SourceInitialized += (s, e) =>
+            {
+                var src = (HwndSource)PresentationSource.FromVisual(this);
+                src?.AddHook(WndProc);
+            };
+            Closing += (s, e) => { e.Cancel = true; Hide(); };  // hide, never die — hub owns lifetime
+
+            Topmost = _settings.AlwaysOnTop;
+            UpdatePinGlyph();
+
+            if (!double.IsNaN(_settings.ViewerLeft)) Left = _settings.ViewerLeft;
+            if (!double.IsNaN(_settings.ViewerTop)) Top = _settings.ViewerTop;
+        }
+
+        // ---- content ----------------------------------------------------------------------
+
+        public void SetSource(BitmapSource bmp)
+        {
+            VideoImage.Source = bmp;
+            if (bmp != null && (bmp.PixelWidth != _srcW || bmp.PixelHeight != _srcH))
+            {
+                _srcW = bmp.PixelWidth; _srcH = bmp.PixelHeight;
+                FitToStream();
+            }
+        }
+
+        public void ClearSource()
+        {
+            VideoImage.Source = null;
+            _srcW = _srcH = 0;
+        }
+
+        public void ApplyRotation(int degrees)
+        {
+            VideoImage.LayoutTransform = degrees == 0
+                ? Transform.Identity
+                : new RotateTransform(degrees);
+            FitToStream();
+        }
+
+        public void UpdateInfo(string text) => TxtInfo.Text = text;
+
+        /// <summary>Size the window to the stream's aspect (post-rotation), capped to ~72% of
+        /// the current monitor's work area, keeping the window's top-left anchored.</summary>
+        private void FitToStream()
+        {
+            if (_srcW <= 0 || _srcH <= 0) return;
+            bool rotated = VideoImage.LayoutTransform is RotateTransform r &&
+                           (Math.Abs(r.Angle % 180) > 44);
+            double w = rotated ? _srcH : _srcW;
+            double h = rotated ? _srcW : _srcH;
+            _aspect = w / h;
+            if (_isFullscreen) return;
+
+            var area = SystemParameters.WorkArea;
+            double maxH = area.Height * 0.72, maxW = area.Width * 0.72;
+            double targetH = Math.Min(maxH, h);
+            double targetW = targetH * _aspect;
+            if (targetW > maxW) { targetW = maxW; targetH = targetW / _aspect; }
+            Width = Math.Max(MinWidth, targetW);
+            Height = Math.Max(MinHeight, targetH);
+
+            // keep it on-screen
+            if (Left + Width > area.Right) Left = Math.Max(area.Left, area.Right - Width);
+            if (Top + Height > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height);
+        }
+
+        // ---- aspect-locked resize (WM_SIZING) ----------------------------------------------
+
+        private const int WM_SIZING = 0x0214;
+        // WMSZ_* edge codes
+        private const int L = 1, R = 2, T = 3, TL = 4, TR = 5, B = 6, BL = 7, BR = 8;
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (msg == WM_SIZING && !_isFullscreen && _srcW > 0)
+            {
+                var rect = System.Runtime.InteropServices.Marshal.PtrToStructure<Win32Rect>(lParam);
+                int edge = wParam.ToInt32();
+                double wpx = rect.Right - rect.Left, hpx = rect.Bottom - rect.Top;
+
+                // Which dimension the user is driving decides which one we recompute.
+                bool horizontal = edge == L || edge == R;
+                if (horizontal) hpx = wpx / _aspect; else wpx = hpx * _aspect;
+
+                switch (edge)
+                {
+                    case L: rect.Bottom = rect.Top + (int)hpx; break;
+                    case R: rect.Bottom = rect.Top + (int)hpx; break;
+                    case T: case B: rect.Right = rect.Left + (int)wpx; break;
+                    case TL: rect.Left = rect.Right - (int)wpx; rect.Top = rect.Bottom - (int)hpx; break;
+                    case TR: rect.Right = rect.Left + (int)wpx; rect.Top = rect.Bottom - (int)hpx; break;
+                    case BL: rect.Left = rect.Right - (int)wpx; rect.Bottom = rect.Top + (int)hpx; break;
+                    case BR: default: rect.Right = rect.Left + (int)wpx; rect.Bottom = rect.Top + (int)hpx; break;
+                }
+                System.Runtime.InteropServices.Marshal.StructureToPtr(rect, lParam, false);
+                handled = true;
+                return (IntPtr)1;
+            }
+            return IntPtr.Zero;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct Win32Rect { public int Left, Top, Right, Bottom; }
+
+        // ---- controls ----------------------------------------------------------------------
+
+        private void OnRotate(object sender, RoutedEventArgs e) => RotateRequested?.Invoke();
+
+        private void OnPin(object sender, RoutedEventArgs e)
+        {
+            Topmost = !Topmost;
+            _settings.AlwaysOnTop = Topmost;
+            UpdatePinGlyph();
+        }
+
+        private void UpdatePinGlyph()
+        {
+            BtnPin.Content = Topmost ? "\uE77A" : "\uE718";   // unpin / pin
+            BtnPin.ToolTip = Topmost ? "Stop keeping on top" : "Keep on top";
+        }
+
+        private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
+
+        private void ToggleFullscreen()
+        {
+            if (!_isFullscreen)
+            {
+                _preFullscreenBounds = new Rect(Left, Top, Width, Height);
+                _isFullscreen = true;
+                WindowState = WindowState.Maximized;
+            }
+            else
+            {
+                _isFullscreen = false;
+                WindowState = WindowState.Normal;
+                Left = _preFullscreenBounds.Left; Top = _preFullscreenBounds.Top;
+                Width = _preFullscreenBounds.Width; Height = _preFullscreenBounds.Height;
+            }
+        }
+
+        private void OnHide(object sender, RoutedEventArgs e) => Hide();
+
+        public void SavePlacement()
+        {
+            if (!_isFullscreen && WindowState == WindowState.Normal)
+            {
+                _settings.ViewerLeft = Left;
+                _settings.ViewerTop = Top;
+            }
+        }
+    }
+}

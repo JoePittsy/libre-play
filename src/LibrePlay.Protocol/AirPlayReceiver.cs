@@ -47,7 +47,7 @@ namespace AirPlay
         private MulticastService _mdns;
         private ServiceDiscovery _sd;
         private AirTunesListener _airTunesListener;
-        private readonly string _instance;
+        private string _instance;
         private readonly ushort _airTunesPort;
         private readonly ushort _airPlayPort;
         private readonly string _deviceId;
@@ -55,6 +55,13 @@ namespace AirPlay
         /// <summary>TXT records that were advertised, exposed for the mDNS self-check.</summary>
         public IReadOnlyDictionary<string, string> AirPlayTxtRecords { get; private set; } = new Dictionary<string, string>();
         public string AdvertisedInstanceName => _instance;
+
+        /// <summary>Rename the advertised receiver. Takes effect on the next StartMdnsAsync
+        /// (which stops and re-advertises), so callers rename-then-restart.</summary>
+        public void SetInstanceName(string name)
+        {
+            if (!string.IsNullOrWhiteSpace(name)) _instance = name.Trim();
+        }
         public ushort AirPlayPort => _airPlayPort;
         public ushort AirTunesPort => _airTunesPort;
 

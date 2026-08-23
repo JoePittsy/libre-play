@@ -131,6 +131,13 @@ namespace LibrePlay.App
         private volatile bool _videoMode;
         private long _pcmPackets, _pcmBytes;
 
+        /// <summary>The protocol receiver (hub uses it to rename the advertised instance).</summary>
+        public AirPlayReceiver Receiver => _receiver;
+
+        /// <summary>Dev/demo: inject a synthetic H.264 frame as if the phone sent it (drives the
+        /// exact same connect/present path). Used by LIBREPLAY_DEMO for UI work without a phone.</summary>
+        public void InjectDemoFrame(H264Data data) => OnH264(this, data);
+
         public bool AudioAvailable => _audio.Available;
         public string AudioStatus => _audio.Available
             ? "On (WinRT AudioGraph)"

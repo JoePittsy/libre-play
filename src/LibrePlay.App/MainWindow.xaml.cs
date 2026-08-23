@@ -2,6 +2,10 @@ using System;
 using System.Linq;
 using System.Net;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using AirPlay.Models.Configs;
 using LibrePlay.App.Diagnostics;
@@ -10,34 +14,52 @@ using LibrePlay.App.Settings;
 
 namespace LibrePlay.App
 {
+    /// <summary>
+    /// The Hub: status, receiver settings and guided health checks. The mirrored screen itself
+    /// lives in its own borderless <see cref="ViewerWindow"/> — research across AirServer /
+    /// Reflector / LonelyScreen users shows the #1 complaint is "it won't connect and the app
+    /// gives no help", so the Hub's job is to make readiness and fixes obvious at a glance.
+    /// </summary>
     public partial class MainWindow : Window
     {
         private AppSettings _settings;
         private AppController _controller;
+        private ViewerWindow _viewer;
         private DispatcherTimer _statsTimer;
-        private WindowState _preFullscreenState = WindowState.Normal;
-        private bool _isFullscreen;
-        private bool _diagVisible = true;
+        private Storyboard _pulse;
+        private bool _suppressNameEvent;
+
+        // health-check rows (built in code so rows stay data-driven)
+        private CheckRow _rowProfile, _rowVpn, _rowFirewall, _rowVideo, _rowAudio;
 
         public MainWindow()
         {
             InitializeComponent();
+            Ui.WindowFx.Apply(this);
             Loaded += OnLoaded;
-            Closing += OnClosing;
-            KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.F11) ToggleFullscreen(); };
+            Closing += OnClosingWindow;
         }
 
         private async void OnLoaded(object sender, RoutedEventArgs e)
         {
             _settings = AppSettings.Load();
             ApplyWindowSettings();
+            BuildCheckRows();
+            StartPulse();
+
+            _suppressNameEvent = true;
+            TxtName.Text = string.IsNullOrWhiteSpace(_settings.DeviceName) ? "LibrePlay" : _settings.DeviceName;
+            _suppressNameEvent = false;
 
             CmbAdapter.ItemsSource = DiagnosticsService.GetAdapterChoices();
             SelectSavedAdapter();
 
+            TxtVersion.Text = "LibrePlay " +
+                (System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0");
+
             var config = new AirPlayReceiverConfig
             {
-                Instance = string.IsNullOrWhiteSpace(_settings.DeviceName) ? "LibrePlay" : _settings.DeviceName,
+                Instance = TxtName.Text,
                 AirTunesPort = 5000,
                 AirPlayPort = 7000,
                 // Distinct from the placeholder used by the self-tests (11:22:33:44:55:66) so
@@ -46,38 +68,251 @@ namespace LibrePlay.App
             };
 
             _controller = new AppController(Dispatcher, config);
-            _controller.BitmapReady += bmp =>
+            _viewer = new ViewerWindow(_settings);
+            _viewer.RotateRequested += OnViewerRotate;
+            _viewer.ApplyRotation(_settings.RotationDegrees);
+            _viewer.IsVisibleChanged += (s2, e2) => UpdateHeroState(_controller.State);
+
+            _controller.BitmapReady += bmp => _viewer.SetSource(bmp);
+            _controller.ConnectionStateChanged += state => Dispatcher.BeginInvoke(() =>
             {
-                VideoImage.Source = bmp;
-                Log.Info($"VideoImage.Source set: {bmp?.PixelWidth}x{bmp?.PixelHeight}; " +
-                         $"VideoImage {VideoImage.ActualWidth:F0}x{VideoImage.ActualHeight:F0} vis={VideoImage.IsVisible} " +
-                         $"overlay={Overlay.Visibility}");
-            };
-            _controller.ConnectionStateChanged += OnConnectionStateChanged;
+                UpdateHeroState(state);
+                RefreshPipelineRows();    // cheap; full RefreshChecks shells out and would hitch here
+                if (state == ConnectionState.Connected)
+                {
+                    if (!_viewer.IsVisible) _viewer.Show();
+                    _viewer.Activate();
+                }
+                else
+                {
+                    _viewer.SavePlacement();
+                    _viewer.Hide();
+                    _viewer.ClearSource();
+                }
+            });
 
             try
             {
                 await _controller.StartAsync(SelectedAdapterAddress());
-                TxtStatus.Text = $"Advertising as \"{config.Instance}\" — waiting for an iPhone.";
+                TxtStatus.Text = "";
             }
             catch (Exception ex)
             {
-                TxtStatus.Text = "Failed to start receiver: " + ex.Message;
+                TxtHeroTitle.Text = "Couldn't start";
+                TxtHeroSub.Text = ex.Message;
+                SetHeroColor((SolidColorBrush)FindResource("Bad"), pulse: false);
             }
-
-            TxtVideo.Text = (_controller.VideoAvailable
-                ? "Media Foundation H.264 decoder ready (MediaStreamSource, BufferTime=0, real-time)."
-                : "Video pipeline unavailable: " + _controller.VideoInitError + "\nThe app still advertises and shows diagnostics.")
-                + "\nRenderer: " + _controller.Video.RendererDescription
-                + "\nAudio: " + _controller.AudioStatus
-                + "\n\nLog: " + (Log.LogPath ?? "(disabled)");
 
             _statsTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
             _statsTimer.Tick += (s2, e2) => UpdateStats();
             _statsTimer.Start();
 
-            RefreshDiagnostics();
+            RefreshChecks();
             FirstRunFirewall(config);
+            MaybeStartDemo();
+        }
+
+        // ---- hero -------------------------------------------------------------------------
+
+        private void UpdateHeroState(ConnectionState state)
+        {
+            if (state == ConnectionState.Connected)
+            {
+                TxtHeroTitle.Text = "iPhone connected";
+                SetHeroColor((SolidColorBrush)FindResource("Good"), pulse: false);
+                BtnOpenViewer.Visibility = _viewer.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+            }
+            else
+            {
+                TxtHeroTitle.Text = "Ready to connect";
+                TxtHeroSub.Text = $"On your iPhone: Control Centre  ›  Screen Mirroring  ›  {TxtName.Text}";
+                SetHeroColor((SolidColorBrush)FindResource("Accent"), pulse: true);
+                BtnOpenViewer.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void SetHeroColor(SolidColorBrush brush, bool pulse)
+        {
+            HeroDot.Fill = brush;
+            HeroRing.Stroke = brush;
+            HeroGlow.Color = brush.Color;
+            if (pulse) _pulse?.Begin(this, true);
+            else { _pulse?.Stop(this); HeroRing.Opacity = 0; }
+        }
+
+        private void StartPulse()
+        {
+            // Sonar ping: the ring grows from the dot and fades, forever.
+            var scaleX = new DoubleAnimation(1.0, 3.4, TimeSpan.FromSeconds(2.2)) { RepeatBehavior = RepeatBehavior.Forever };
+            var scaleY = new DoubleAnimation(1.0, 3.4, TimeSpan.FromSeconds(2.2)) { RepeatBehavior = RepeatBehavior.Forever };
+            var fade = new DoubleAnimation(0.8, 0.0, TimeSpan.FromSeconds(2.2)) { RepeatBehavior = RepeatBehavior.Forever };
+            Storyboard.SetTarget(scaleX, HeroRing);
+            Storyboard.SetTargetProperty(scaleX, new PropertyPath("RenderTransform.ScaleX"));
+            Storyboard.SetTarget(scaleY, HeroRing);
+            Storyboard.SetTargetProperty(scaleY, new PropertyPath("RenderTransform.ScaleY"));
+            Storyboard.SetTarget(fade, HeroRing);
+            Storyboard.SetTargetProperty(fade, new PropertyPath("Opacity"));
+            _pulse = new Storyboard();
+            _pulse.Children.Add(scaleX);
+            _pulse.Children.Add(scaleY);
+            _pulse.Children.Add(fade);
+            _pulse.Begin(this, true);
+        }
+
+        private void UpdateStats()
+        {
+            if (_controller == null) return;
+            var s = _controller.Stats.Snapshot();
+            if (_controller.State == ConnectionState.Connected && s.Width > 0)
+            {
+                string info = $"{s.Width}×{s.Height}   ·   {s.BitrateMbps:F1} Mbps   ·   {s.DecodeLatencyMs:F0} ms";
+                TxtHeroSub.Text = info;
+                _viewer.UpdateInfo(info);
+            }
+            FairPlayNotice.Visibility = s.FairPlayProtectedSuspected ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        // ---- health checks ------------------------------------------------------------------
+
+        private sealed class CheckRow
+        {
+            public Ellipse Dot;
+            public TextBlock Title, Detail;
+            public Button Action;
+            public Border Root;
+        }
+
+        private void BuildCheckRows()
+        {
+            _rowProfile = AddCheckRow("Network profile", "Checking…", "Set to Private", OnFixProfile);
+            _rowVpn = AddCheckRow("VPN & virtual adapters", "Checking…", null, null);
+            _rowFirewall = AddCheckRow("Windows Firewall", "Checking…", "Allow LibrePlay", OnCreateFirewall);
+            _rowVideo = AddCheckRow("Video decoder", "Checking…", null, null);
+            _rowAudio = AddCheckRow("Mirroring audio", "Checking…", null, null);
+        }
+
+        private CheckRow AddCheckRow(string title, string detail, string action, RoutedEventHandler onAction)
+        {
+            var row = new CheckRow();
+            var grid = new Grid { Margin = new Thickness(10, 9, 10, 9) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            row.Dot = new Ellipse
+            {
+                Width = 9, Height = 9,
+                Fill = (Brush)FindResource("TextTertiary"),
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 5, 0, 0),
+            };
+            grid.Children.Add(row.Dot);
+
+            var texts = new StackPanel();
+            row.Title = new TextBlock { Text = title, Style = (Style)FindResource("Body") };
+            row.Detail = new TextBlock { Text = detail, Style = (Style)FindResource("Secondary"), Margin = new Thickness(0, 1, 0, 0) };
+            texts.Children.Add(row.Title);
+            texts.Children.Add(row.Detail);
+            Grid.SetColumn(texts, 1);
+            grid.Children.Add(texts);
+
+            if (action != null)
+            {
+                row.Action = new Button
+                {
+                    Content = action,
+                    Style = (Style)FindResource("ModernButton"),
+                    FontSize = 11,
+                    Padding = new Thickness(10, 4, 10, 4),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = Visibility.Collapsed,
+                    Margin = new Thickness(8, 0, 0, 0),
+                };
+                row.Action.Click += onAction;
+                Grid.SetColumn(row.Action, 2);
+                grid.Children.Add(row.Action);
+            }
+
+            row.Root = new Border { Child = grid };
+            if (ChecksPanel.Children.Count > 0)
+            {
+                ChecksPanel.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = (Brush)FindResource("CardBorder"),
+                    Margin = new Thickness(10, 0, 10, 0),
+                });
+            }
+            ChecksPanel.Children.Add(row.Root);
+            return row;
+        }
+
+        private void SetRow(CheckRow row, string state /* good|warn|bad */, string detail, bool showAction = false)
+        {
+            row.Dot.Fill = (Brush)FindResource(state == "good" ? "Good" : state == "warn" ? "Warn" : "Bad");
+            row.Detail.Text = detail;
+            if (row.Action != null)
+                row.Action.Visibility = showAction ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void RefreshChecks()
+        {
+            var snap = DiagnosticsService.Inspect();
+
+            if (snap.Profiles.Count == 0)
+                SetRow(_rowProfile, "warn", "Couldn't read the network profile.");
+            else if (snap.AnyPublicProfile)
+                SetRow(_rowProfile, "bad",
+                    string.Join(", ", snap.Profiles.Where(p => p.IsPublic).Select(p => $"“{p.Name}”")) +
+                    " is set to Public, which blocks discovery — your iPhone won’t see this PC.",
+                    showAction: true);
+            else
+                SetRow(_rowProfile, "good", string.Join(", ", snap.Profiles.Select(p => $"{p.Name} (Private)")));
+
+            if (snap.VirtualAdapterWarnings.Count == 0)
+                SetRow(_rowVpn, "good", "None detected.");
+            else
+                SetRow(_rowVpn, "warn", snap.VirtualAdapterWarnings[0]);
+
+            bool fwOk = FirewallHelper.RulesExist();
+            SetRow(_rowFirewall, fwOk ? "good" : "warn",
+                fwOk ? "Inbound rules are in place."
+                     : "No LibrePlay rules found. If Windows already prompted you to allow LibrePlay, that also works.",
+                showAction: !fwOk);
+
+            RefreshPipelineRows();
+        }
+
+        /// <summary>Video/audio rows only — in-process reads, safe to call on every state change
+        /// (unlike the system checks, which shell out to PowerShell/netsh).</summary>
+        private void RefreshPipelineRows()
+        {
+            if (_controller == null) return;
+            SetRow(_rowVideo, _controller.VideoAvailable ? "good" : "bad",
+                _controller.VideoAvailable ? _controller.Video.RendererDescription
+                                           : "Unavailable: " + _controller.VideoInitError);
+            SetRow(_rowAudio, _controller.AudioAvailable ? "good" : "warn", _controller.AudioStatus);
+        }
+
+        private void OnRefreshDiag(object sender, RoutedEventArgs e) => RefreshChecks();
+
+        private void OnFixProfile(object sender, RoutedEventArgs e)
+        {
+            var pub = NetworkProfileHelper.GetProfiles().FirstOrDefault(p => p.IsPublic);
+            if (pub == null) { RefreshChecks(); return; }
+            var (ok, msg) = NetworkProfileHelper.SetPrivate(pub.InterfaceAlias);
+            MessageBox.Show(this, msg, "Network profile", MessageBoxButton.OK,
+                ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            RefreshChecks();
+        }
+
+        private void OnCreateFirewall(object sender, RoutedEventArgs e)
+        {
+            var r = FirewallHelper.EnsureRules(_controller?.Config.AirTunesPort ?? 5000,
+                                               _controller?.Config.AirPlayPort ?? 7000);
+            MessageBox.Show(this, r.Message, "Windows Firewall", MessageBoxButton.OK,
+                r.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            RefreshChecks();
         }
 
         private void FirstRunFirewall(AirPlayReceiverConfig config)
@@ -94,102 +329,43 @@ namespace LibrePlay.App
                 MessageBox.Show(this, r.Message, "LibrePlay — first run",
                     MessageBoxButton.OK, r.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
             }
-            else
-            {
-                MessageBox.Show(this,
-                    "LibrePlay needs an inbound Windows Firewall exception so your iPhone can reach it:\n\n" +
-                    $"  • UDP 5353 (mDNS discovery)\n  • TCP + UDP {config.AirTunesPort} and {config.AirPlayPort} (AirPlay)\n\n" +
-                    "LibrePlay isn't running as Administrator, so it can't create these automatically. " +
-                    "Either re-launch as Administrator and use the diagnostics panel's " +
-                    "\"Create firewall rules\" button, or add the rules manually.\n\n" +
-                    "If Windows already prompted you to allow LibrePlay on private networks, you can ignore this.",
-                    "LibrePlay — firewall", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-            RefreshDiagnostics();
+            // Not elevated: no scary modal on first run — the Firewall check row carries the
+            // state and the fix button, and Windows' own allow-prompt usually covers it.
+            RefreshChecks();
         }
 
-        private void OnConnectionStateChanged(ConnectionState state)
+        // ---- receiver settings ----------------------------------------------------------------
+
+        private void OnNameChanged(object sender, TextChangedEventArgs e)
         {
-            Log.Info("UI connection state -> " + state);
-            if (state == ConnectionState.Connected)
-            {
-                Overlay.Visibility = Visibility.Collapsed;
-                TxtStatus.Text = "Connected — mirroring.";
-            }
-            else
-            {
-                Overlay.Visibility = Visibility.Visible;
-                OverlayText.Text = "Device disconnected. Waiting for an iPhone… " +
-                                   "open Control Centre ▸ Screen Mirroring ▸ LibrePlay";
-                TxtStatus.Text = "Waiting for an iPhone.";
-                VideoImage.Source = null;
-            }
+            if (_suppressNameEvent || _settings == null) return;
+            BtnApplyName.Visibility = TxtName.Text.Trim() != (_settings.DeviceName ?? "LibrePlay")
+                ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void UpdateStats()
+        private async void OnApplyName(object sender, RoutedEventArgs e)
         {
-            if (_controller == null) return;
-            var s = _controller.Stats.Snapshot();
-            TxtStats.Text =
-                $"Resolution : {(s.Width > 0 ? $"{s.Width}x{s.Height}" : "-")}\n" +
-                $"Bitrate    : {s.BitrateMbps:F1} Mbps\n" +
-                $"Decode lat : {s.DecodeLatencyMs:F1} ms\n" +
-                $"Frames     : {s.FramesDecoded} decoded, {s.FramesDropped} dropped\n" +
-                $"Last frame : {(s.MsSinceLastFrame < 0 ? "-" : s.MsSinceLastFrame + " ms ago")}";
-            FairPlayNotice.Visibility = s.FairPlayProtectedSuspected ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        // ---- Diagnostics -----------------------------------------------------------------
-        private void RefreshDiagnostics()
-        {
-            var snap = DiagnosticsService.Inspect();
-
-            if (snap.Profiles.Count == 0)
+            var name = TxtName.Text.Trim();
+            if (string.IsNullOrEmpty(name)) { TxtName.Text = _settings.DeviceName ?? "LibrePlay"; return; }
+            _settings.DeviceName = name;
+            _settings.Save();
+            BtnApplyName.Visibility = Visibility.Collapsed;
+            try
             {
-                TxtProfile.Text = "Could not read the network profile.";
-                BtnFixProfile.Visibility = Visibility.Collapsed;
+                _controller.Receiver.SetInstanceName(name);
+                await _controller.RestartMdnsAsync(SelectedAdapterAddress());
+                TxtStatus.Text = $"Now advertising as \"{name}\".";
+                UpdateHeroState(_controller.State);
             }
-            else
-            {
-                TxtProfile.Text = string.Join("\n", snap.Profiles.Select(p =>
-                    $"{p.Name} [{p.InterfaceAlias}] : {p.Category}" + (p.IsPublic ? "  ⚠ blocks discovery" : "")));
-                BtnFixProfile.Visibility = snap.AnyPublicProfile ? Visibility.Visible : Visibility.Collapsed;
-            }
-
-            TxtVpn.Text = snap.VirtualAdapterWarnings.Count == 0
-                ? "No VPN/virtual adapters detected."
-                : string.Join("\n\n", snap.VirtualAdapterWarnings);
-
-            TxtFirewall.Text = snap.FirewallStatus;
+            catch (Exception ex) { TxtStatus.Text = "Rename failed: " + ex.Message; }
         }
 
-        private void OnRefreshDiag(object sender, RoutedEventArgs e) => RefreshDiagnostics();
-
-        private void OnFixProfile(object sender, RoutedEventArgs e)
-        {
-            var pub = NetworkProfileHelper.GetProfiles().FirstOrDefault(p => p.IsPublic);
-            if (pub == null) { RefreshDiagnostics(); return; }
-            var (ok, msg) = NetworkProfileHelper.SetPrivate(pub.InterfaceAlias);
-            MessageBox.Show(this, msg, "Network profile", MessageBoxButton.OK,
-                ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
-            RefreshDiagnostics();
-        }
-
-        private void OnCreateFirewall(object sender, RoutedEventArgs e)
-        {
-            var r = FirewallHelper.EnsureRules(_controller?.Config.AirTunesPort ?? 5000,
-                                               _controller?.Config.AirPlayPort ?? 7000);
-            MessageBox.Show(this, r.Message, "Windows Firewall", MessageBoxButton.OK,
-                r.Success ? MessageBoxImage.Information : MessageBoxImage.Warning);
-            RefreshDiagnostics();
-        }
-
-        private async void OnAdapterChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        private async void OnAdapterChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_controller == null) return;
             var choice = CmbAdapter.SelectedItem as AdapterChoice;
             _settings.PreferredAdapter = choice?.Address?.ToString();
-            try { await _controller.RestartMdnsAsync(choice?.Address); TxtStatus.Text = "Re-advertising on selected adapter…"; }
+            try { await _controller.RestartMdnsAsync(choice?.Address); TxtStatus.Text = "Re-advertising on the selected network…"; }
             catch (Exception ex) { TxtStatus.Text = "mDNS restart failed: " + ex.Message; }
         }
 
@@ -202,82 +378,75 @@ namespace LibrePlay.App
             CmbAdapter.SelectedItem = match ?? items.FirstOrDefault();
         }
 
-        // ---- Window chrome ---------------------------------------------------------------
-        private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
+        // ---- viewer -----------------------------------------------------------------------
 
-        private void ToggleFullscreen()
+        private void OnOpenViewer(object sender, RoutedEventArgs e)
         {
-            if (!_isFullscreen)
-            {
-                _preFullscreenState = WindowState;
-                WindowStyle = WindowStyle.None;
-                ResizeMode = ResizeMode.NoResize;
-                WindowState = WindowState.Maximized;
-                DiagPanel.Visibility = Visibility.Collapsed;
-                _isFullscreen = true;
-            }
-            else
-            {
-                WindowStyle = WindowStyle.SingleBorderWindow;
-                ResizeMode = ResizeMode.CanResize;
-                WindowState = _preFullscreenState;
-                DiagPanel.Visibility = _diagVisible ? Visibility.Visible : Visibility.Collapsed;
-                _isFullscreen = false;
-            }
+            _viewer.Show();
+            _viewer.Activate();
+            BtnOpenViewer.Visibility = Visibility.Collapsed;
         }
 
-        private void OnRotate(object sender, RoutedEventArgs e)
+        private void OnViewerRotate()
         {
             _settings.RotationDegrees = (_settings.RotationDegrees + 90) % 360;
-            ApplyRotation();
+            _viewer.ApplyRotation(_settings.RotationDegrees);
         }
 
-        private void ApplyRotation()
-        {
-            // LayoutTransform so the rotated image is measured and Stretch=Uniform still fits it.
-            VideoImage.LayoutTransform = _settings.RotationDegrees == 0
-                ? System.Windows.Media.Transform.Identity
-                : new System.Windows.Media.RotateTransform(_settings.RotationDegrees);
-        }
+        // ---- chrome / lifecycle --------------------------------------------------------------
 
-        private void OnAlwaysOnTop(object sender, RoutedEventArgs e)
-        {
-            Topmost = ChkTop.IsChecked == true;
-            _settings.AlwaysOnTop = Topmost;
-        }
+        private void OnMinimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+        private void OnClose(object sender, RoutedEventArgs e) => Close();
 
-        private void OnToggleDiag(object sender, RoutedEventArgs e)
+        private void OnOpenLog(object sender, RoutedEventArgs e)
         {
-            _diagVisible = !_diagVisible;
-            DiagPanel.Visibility = _diagVisible ? Visibility.Visible : Visibility.Collapsed;
-            BtnDiag.Content = _diagVisible ? "Diagnostics ▸" : "◂ Diagnostics";
-            _settings.DiagnosticsExpanded = _diagVisible;
+            try
+            {
+                var dir = System.IO.Path.GetDirectoryName(Log.LogPath);
+                if (dir != null)
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+            }
+            catch { }
         }
 
         private void ApplyWindowSettings()
         {
             if (!double.IsNaN(_settings.WindowLeft)) Left = _settings.WindowLeft;
             if (!double.IsNaN(_settings.WindowTop)) Top = _settings.WindowTop;
-            if (_settings.WindowWidth > 100) Width = _settings.WindowWidth;
-            if (_settings.WindowHeight > 100) Height = _settings.WindowHeight;
-            Topmost = _settings.AlwaysOnTop;
-            ChkTop.IsChecked = _settings.AlwaysOnTop;
-            _diagVisible = _settings.DiagnosticsExpanded;
-            DiagPanel.Visibility = _diagVisible ? Visibility.Visible : Visibility.Collapsed;
-            ApplyRotation();
         }
 
-        private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        private void OnClosingWindow(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            if (!_isFullscreen && WindowState == WindowState.Normal)
+            if (WindowState == WindowState.Normal)
             {
                 _settings.WindowLeft = Left;
                 _settings.WindowTop = Top;
-                _settings.WindowWidth = Width;
-                _settings.WindowHeight = Height;
             }
+            _viewer?.SavePlacement();
             _settings.Save();
             _controller?.Dispose();
+        }
+
+        // ---- demo mode (screenshots / UI work without a phone) --------------------------------
+
+        private void MaybeStartDemo()
+        {
+            if (Environment.GetEnvironmentVariable("LIBREPLAY_DEMO") != "1") return;
+            Log.Info("DEMO mode: feeding synthetic frames (LIBREPLAY_DEMO=1)");
+            var aus = Video.DecodeSelfTest.EncodeSampleAus();
+            if (aus.Count == 0) return;
+            int i = 0;
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+            t.Tick += (s, e) =>
+            {
+                _controller.InjectDemoFrame(new AirPlay.Models.H264Data
+                {
+                    Data = aus[i % aus.Count], Width = 640, Height = 360,
+                    FrameType = i % aus.Count == 0 ? 5 : 1,
+                });
+                i++;
+            };
+            t.Start();
         }
     }
 }
