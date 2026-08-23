@@ -120,7 +120,10 @@ namespace LibrePlay.App.Video
                 _player = new WinRTMediaPlayer
                 {
                     IsVideoFrameServerEnabled = true,
-                    RealTimePlayback = true,
+                    // RealTimePlayback=true drops "late" frames; with iOS's long P-frame-only GOPs
+                    // one dropped reference frame freezes the picture until the next IDR (seconds).
+                    // Present every frame instead; BufferTime=0 keeps latency low.
+                    RealTimePlayback = false,
                     AutoPlay = true,
                 };
                 _player.CommandManager.IsEnabled = false;
@@ -257,9 +260,14 @@ namespace LibrePlay.App.Video
             }
         }
 
+        private long _vfaCount;
+        private long _copyErrLogged;
+
         private void OnVideoFrameAvailable(WinRTMediaPlayer sender, object args)
         {
             if (!_running) return;
+            long v = ++_vfaCount;                 // counts every event, before any copy work
+            if (v <= 3 || v % 60 == 0) Log.Info($"VideoFrameAvailable #{v} (shown={_framesShown})");
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
@@ -284,7 +292,9 @@ namespace LibrePlay.App.Video
             }
             catch (Exception ex)
             {
-                if (_framesShown < 3) Log.Err("VideoFrameAvailable copy failed", ex);
+                // Log copy failures throughout (rate-limited) — a copy that starts throwing after
+                // N frames freezes the picture while decoding continues.
+                if (_copyErrLogged++ % 60 == 0) Log.Err($"VideoFrameAvailable copy failed (vfa=#{v})", ex);
             }
         }
 
