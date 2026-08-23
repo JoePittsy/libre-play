@@ -21,7 +21,19 @@ SteeBono, while the actual pair-setup public key is derived from the fixed seed
 stricter iOS build could reject the receiver. Fix if needed: derive the TXT `pk`
 from the real Ed25519 public key.
 
-## 3. H.264 decode  — NOW VERIFIED (decode) / rendering colour still to eyeball
+## RESOLVED — verified against a real iPhone
+Live screen mirroring works end to end on a real iPhone, including through an app
+launch + orientation change (Balatro): pairing, FairPlay, RTSP SETUP, continuous
+encrypted-H.264 decode, and on-screen rendering all confirmed. The items below are
+kept for history / residual risk.
+
+The road there (see NOTES "Video path"): the WinRT MediaPlayer frame server was
+replaced with a direct Media Foundation H.264 decoder after its VideoFrameAvailable
+event proved to stall on live streams; a raw-pointer NV12→BGRA out-of-bounds read
+that crashed the process on detailed scene-changes was fixed with a corrected,
+bounds-checked converter plus process-wide crash logging.
+
+## 3. H.264 decode  — VERIFIED on real hardware
 The decode path was reworked to drive the **Media Foundation H.264 decoder MFT
 directly** (no WinRT MediaPlayer frame server — that path stalled its
 presentation clock after ~7-9s on a real device; see NOTES). The `--selftest`

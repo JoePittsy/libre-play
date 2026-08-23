@@ -57,6 +57,37 @@ Note the stream key derivation ignores `eiv`/`AesIv`; the IV comes from the
   short-circuits WPF and runs `SelfTestRunner`.
 - `LibrePlay.Tests` (`net10.0`, xunit) — KATs + the full-chain regression.
 
+## Video path (how it ended up, after real-device testing)
+
+The brief's MediaStreamSource-first plan did not survive contact with a real
+iPhone. What actually works:
+
+- **Decoder:** the WinRT `MediaPlayer` + `MediaStreamSource` frame server was
+  abandoned. On a live stream its `VideoFrameAvailable` event reliably stopped
+  firing after ~7-9s while the decoder kept consuming samples — a presentation-
+  clock stall that no timestamp / `SetSurfaceSize` / `RealTimePlayback` tweak
+  fixed (a counter log proved the event itself stopped). It was replaced with a
+  **direct Media Foundation H.264 decoder MFT** (`MfH264Decoder`) on its own
+  thread: Annex-B in, NV12 out, converted to BGRA and pushed to a
+  `WriteableBitmap`. No presentation clock → no stall.
+- **Verification without hardware:** `--selftest` encodes real H.264 with the
+  Windows encoder MFT and decodes it back through the exact app decode path,
+  asserting continuous frames with non-trivial pixels. This caught real bugs
+  (an `E_FAIL` from not resetting the reused output buffer's length between
+  `ProcessOutput` calls) before the device ever saw them.
+- **The crash:** a raw-pointer NV12→BGRA loop read out of bounds on detailed
+  scene-change frames (wrong UV-plane offset assumption), which is an access
+  violation that kills the process instantly. Fixed with a corrected
+  (`stride*height`) UV offset and per-access bounds checks; plus process-wide
+  unhandled-exception logging so any future crash is captured with a stack.
+- **iOS quirks seen on the wire:** the receiver caches the *first* frame's PTS
+  and reuses it, so the app must generate its own timestamps; the mirror stream
+  carries a `type=5` payload (~25KB and small variants) in addition to video
+  (type 0) and codec config (type 1) — large ones are probed as video via a
+  fresh, independent cipher; during an app launch / orientation change iOS
+  pauses the video stream for several seconds (only heartbeats), which looks
+  like a freeze but recovers on its own.
+
 ## Dead ends / things that bit me
 
 - **Abandoned crypto packages.** The original four crypto NuGets don't belong on
