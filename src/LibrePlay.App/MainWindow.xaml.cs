@@ -68,6 +68,7 @@ namespace LibrePlay.App
             TxtVideo.Text = (_controller.VideoAvailable
                 ? "Media Foundation H.264 decoder ready (MediaStreamSource, BufferTime=0, real-time)."
                 : "Video pipeline unavailable: " + _controller.VideoInitError + "\nThe app still advertises and shows diagnostics.")
+                + "\nRenderer: " + _controller.Video.RendererDescription
                 + "\n\nLog: " + (Log.LogPath ?? "(disabled)");
 
             _statsTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };

@@ -24,7 +24,10 @@ namespace LibrePlay.App.Video
         private readonly VideoStats _stats;
 
         private MfH264Decoder _decoder;
+        private GpuNv12Converter _gpu;
         private long _framesShown;
+
+        public string RendererDescription { get; private set; } = "initialising";
 
         // present-coalescing: the UI thread only ever holds the latest frame
         private volatile byte[] _presentBuf;
@@ -61,8 +64,18 @@ namespace LibrePlay.App.Video
             try
             {
                 _decoder = new MfH264Decoder(hintWidth, hintHeight);
+                _gpu = new GpuNv12Converter();
+                if (_gpu.Available)
+                {
+                    _decoder.Gpu = _gpu;
+                    RendererDescription = "GPU (D3D11 video processor, full-range BT.709) + WriteableBitmap present";
+                }
+                else
+                {
+                    RendererDescription = "CPU NV12→BGRA (GPU unavailable: " + _gpu.InitError + ")";
+                }
                 _decoder.FrameDecoded += OnFrameDecoded;
-                Log.Info($"video pipeline started (direct MF decoder, hint {hintWidth}x{hintHeight})");
+                Log.Info($"video pipeline started (direct MF decoder, hint {hintWidth}x{hintHeight}); renderer: {RendererDescription}");
             }
             catch (Exception ex)
             {
@@ -151,6 +164,8 @@ namespace LibrePlay.App.Video
         {
             _decoder?.Dispose();
             _decoder = null;
+            _gpu?.Dispose();
+            _gpu = null;
         }
     }
 }

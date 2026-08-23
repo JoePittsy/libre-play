@@ -46,6 +46,23 @@ namespace LibrePlay.App.SelfTest
             }
             Console.WriteLine();
 
+            // 3) GPU colour-conversion self-test (offscreen readback).
+            bool gpuOk;
+            Console.WriteLine("Running GPU NV12->BGRA (video processor) self-test...");
+            try
+            {
+                gpuOk = Video.GpuConvertSelfTest.Run(out var gsum);
+                Console.WriteLine($"  [{(gpuOk ? "PASS" : "WARN")}] {gsum}");
+            }
+            catch (Exception ex)
+            {
+                gpuOk = false;
+                Console.WriteLine($"  [WARN] GPU convert self-test threw: {ex.Message}");
+            }
+            Console.WriteLine("  (GPU is an optimisation; the CPU converter is the verified fallback.)");
+            Console.WriteLine();
+
+            // GPU is optional (CPU fallback is proven), so it doesn't gate OVERALL.
             bool ok = report.Passed && decodeOk;
             Console.WriteLine("======================================================================");
             Console.WriteLine($" OVERALL: {(ok ? "PASS" : "FAIL")}");

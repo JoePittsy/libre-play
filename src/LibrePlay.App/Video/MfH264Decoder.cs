@@ -76,6 +76,10 @@ namespace LibrePlay.App.Video
         /// <summary>Total frames the decoder produced (whether or not they were presented).</summary>
         public long FramesDecoded => _framesOut;
 
+        /// <summary>Optional GPU colour converter; when present and healthy it replaces the CPU path.</summary>
+        public GpuNv12Converter Gpu { get; set; }
+        public bool UsingGpu { get; private set; }
+
         public MfH264Decoder(int hintWidth, int hintHeight)
         {
             EnsureMfStartup();
@@ -325,13 +329,19 @@ namespace LibrePlay.App.Video
             using (var buf = sample.ConvertToContiguousBuffer())
             {
                 buf.Lock(out IntPtr data, out _, out int len);
-                try { ConvertNv12ToBgra(data, len); }
+                try
+                {
+                    bool gpu = Gpu != null && Gpu.Available &&
+                               Gpu.Convert(data, len, _width, _height, _stride, _visibleW, _visibleH, _bgra);
+                    UsingGpu = gpu;
+                    if (!gpu) ConvertNv12ToBgra(data, len);
+                }
                 finally { buf.Unlock(); }
             }
             double convMs = (_clock.Elapsed.Ticks - tConv) / (double)TimeSpan.TicksPerMillisecond;
 
             if (n <= 3 || n % 300 == 0)
-                Log.Info($"presented #{n} {_visibleW}x{_visibleH} decode={decodeMs:F1}ms convert={convMs:F1}ms q={_input.Count} skipped={_framesSkipped}");
+                Log.Info($"presented #{n} {_visibleW}x{_visibleH} decode={decodeMs:F1}ms convert={convMs:F1}ms ({(UsingGpu ? "GPU" : "CPU")}) q={_input.Count} skipped={_framesSkipped}");
             FrameDecoded?.Invoke(_bgra, _visibleW, _visibleH, decodeMs);
         }
 
