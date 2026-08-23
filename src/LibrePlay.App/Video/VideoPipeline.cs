@@ -120,10 +120,10 @@ namespace LibrePlay.App.Video
                 _player = new WinRTMediaPlayer
                 {
                     IsVideoFrameServerEnabled = true,
-                    // RealTimePlayback=true drops "late" frames; with iOS's long P-frame-only GOPs
-                    // one dropped reference frame freezes the picture until the next IDR (seconds).
-                    // Present every frame instead; BufferTime=0 keeps latency low.
-                    RealTimePlayback = false,
+                    // RealTimePlayback=false stalls the frame-server clock almost immediately
+                    // (VideoFrameAvailable stopped after 3 frames on a real device); true keeps
+                    // the clock running (reached ~360 frames). Keep true.
+                    RealTimePlayback = true,
                     AutoPlay = true,
                 };
                 _player.CommandManager.IsEnabled = false;
@@ -333,12 +333,24 @@ namespace LibrePlay.App.Video
             double avg = samples > 0 ? lumaSum / (double)(samples * 3) : 0;
             _stats.SetFairPlaySuspected(avg < 4.0 && _framesShown > 30);
 
-            _dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+            // Coalesce presentation: keep only the latest frame pending for the UI thread so a
+            // slow UI can never back up the dispatcher queue (which would look like a freeze).
+            _presentBuf = buf; _presentW = w; _presentH = h; _presentStride = stride;
+            if (System.Threading.Interlocked.Exchange(ref _presentQueued, 1) == 0)
             {
-                if (Bitmap == null || Bitmap.PixelWidth != w || Bitmap.PixelHeight != h) return;
-                try { Bitmap.WritePixels(new Int32Rect(0, 0, w, h), buf, stride, 0); } catch { }
-            }));
+                _dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+                {
+                    System.Threading.Interlocked.Exchange(ref _presentQueued, 0);
+                    var b = _presentBuf; int pw = _presentW, ph = _presentH, ps = _presentStride;
+                    if (b == null || Bitmap == null || Bitmap.PixelWidth != pw || Bitmap.PixelHeight != ph) return;
+                    try { Bitmap.WritePixels(new Int32Rect(0, 0, pw, ph), b, ps, 0); } catch { }
+                }));
+            }
         }
+
+        private volatile byte[] _presentBuf;
+        private int _presentW, _presentH, _presentStride;
+        private int _presentQueued;
 
         private void EnsureBitmap(int w, int h)
         {
