@@ -51,7 +51,12 @@ namespace LibrePlay.App
             _audio = new Audio.AudioPlayer();
             _receiver.OnPCMDataReceived += (s, pcm) =>
             {
-                if (pcm.Data != null) _audio.EnqueuePcm16(pcm.Data, pcm.Data.Length);
+                if (pcm.Data != null && pcm.Data.Length > 0)
+                {
+                    System.Threading.Interlocked.Increment(ref _pcmPackets);
+                    System.Threading.Interlocked.Add(ref _pcmBytes, pcm.Data.Length);
+                    _audio.EnqueuePcm16(pcm.Data, pcm.Data.Length);
+                }
             };
 
             // AirPlay-video ("AirPlay just this video"): drive a MF URL player into the renderer.
@@ -102,6 +107,7 @@ namespace LibrePlay.App
         private readonly Video.AirPlayVideoPlayer _videoPlayer;
         private readonly Audio.AudioPlayer _audio;
         private volatile bool _videoMode;
+        private long _pcmPackets, _pcmBytes;
 
         public bool AudioAvailable => _audio.Available;
         public string AudioStatus => _audio.Available
@@ -203,6 +209,13 @@ namespace LibrePlay.App
                             genStr += $" {names[i]}={gens[i].SizeAfterBytes / 1048576}MB";
                         Log.Info($"gc: heapSize={gi.HeapSizeBytes / 1048576}MB frag={gi.FragmentedBytes / 1048576}MB" +
                                  genStr + $" allocated={GC.GetTotalAllocatedBytes(false) / 1048576}MB gen2coll={GC.CollectionCount(2)}");
+
+                        // Audio throughput: confirms PCM is actually flowing (not just that the
+                        // listener started) and that the graph is consuming it. quanta rising with
+                        // pcmPackets = healthy playback; err names a fill fault if audio is silent.
+                        Log.Info($"audio: available={_audio.Available} pcmPackets={System.Threading.Interlocked.Read(ref _pcmPackets)} " +
+                                 $"pcmKB={System.Threading.Interlocked.Read(ref _pcmBytes) / 1024} quantaServed={_audio.QuantaServed} " +
+                                 $"lastErr={_audio.LastQuantumError ?? "none"}");
                     }
                     catch { }
                 }
