@@ -46,7 +46,13 @@ namespace LibrePlay.App
             };
 
             _controller = new AppController(Dispatcher, config);
-            _controller.BitmapReady += bmp => VideoImage.Source = bmp;
+            _controller.BitmapReady += bmp =>
+            {
+                VideoImage.Source = bmp;
+                Log.Info($"VideoImage.Source set: {bmp?.PixelWidth}x{bmp?.PixelHeight}; " +
+                         $"VideoImage {VideoImage.ActualWidth:F0}x{VideoImage.ActualHeight:F0} vis={VideoImage.IsVisible} " +
+                         $"overlay={Overlay.Visibility}");
+            };
             _controller.ConnectionStateChanged += OnConnectionStateChanged;
 
             try
@@ -102,6 +108,7 @@ namespace LibrePlay.App
 
         private void OnConnectionStateChanged(ConnectionState state)
         {
+            Log.Info("UI connection state -> " + state);
             if (state == ConnectionState.Connected)
             {
                 Overlay.Visibility = Visibility.Collapsed;

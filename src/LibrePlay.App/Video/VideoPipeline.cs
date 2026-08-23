@@ -31,6 +31,7 @@ namespace LibrePlay.App.Video
         private byte[][] _pingPong;
         private int _presentW, _presentH;
         private int _presentQueued;
+        private long _uiWrites, _uiWriteErr;
 
         public WriteableBitmap Bitmap { get; private set; }
         public bool IsAvailable { get; private set; }
@@ -97,7 +98,7 @@ namespace LibrePlay.App.Video
             if (f <= 3 || f % 300 == 0) Log.Info($"frame presented #{f} {w}x{h} ({latencyMs:F1} ms)");
 
             // FairPlay black-screen heuristic: sparse luma sample on the BGRA buffer.
-            if ((f & 15) == 0)
+            if ((f & 15) == 0 || f <= 3)
             {
                 long sum = 0; int n = 0;
                 for (int y = 0; y < h; y += 64)
@@ -105,7 +106,9 @@ namespace LibrePlay.App.Video
                     int row = y * w * 4;
                     for (int x = 0; x < w; x += 64) { int i = row + x * 4; sum += bgra[i] + bgra[i + 1] + bgra[i + 2]; n++; }
                 }
-                _stats.SetFairPlaySuspected(n > 0 && sum / (double)(n * 3) < 4.0 && f > 60);
+                double avg = n > 0 ? sum / (double)(n * 3) : 0;
+                if (f <= 3 || f % 300 == 0) Log.Info($"decoded frame #{f} avg brightness={avg:F1} (0=black,255=white)");
+                _stats.SetFairPlaySuspected(avg < 4.0 && f > 60);
             }
 
             // The decode thread reuses its BGRA buffer, so copy into one of two ping-pong
@@ -128,9 +131,18 @@ namespace LibrePlay.App.Video
                     {
                         Bitmap = new WriteableBitmap(pw, ph, 96, 96, PixelFormats.Bgra32, null);
                         BitmapCreated?.Invoke(Bitmap);
-                        Log.Info($"bitmap sized {pw}x{ph}");
+                        Log.Info($"bitmap created {pw}x{ph} (UI thread)");
                     }
-                    try { Bitmap.WritePixels(new Int32Rect(0, 0, pw, ph), b, pw * 4, 0); } catch { }
+                    try
+                    {
+                        Bitmap.WritePixels(new Int32Rect(0, 0, pw, ph), b, pw * 4, 0);
+                        long u = ++_uiWrites;
+                        if (u <= 3 || u % 300 == 0) Log.Info($"WritePixels #{u} to bitmap {pw}x{ph} OK (UI thread)");
+                    }
+                    catch (Exception ex)
+                    {
+                        if (_uiWriteErr++ % 60 == 0) Log.Err("WritePixels failed", ex);
+                    }
                 }));
             }
         }
