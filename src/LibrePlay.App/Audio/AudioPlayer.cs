@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Windows.Media;
 using Windows.Media.Audio;
 using Windows.Media.MediaProperties;
+using WinRT;
 
 namespace LibrePlay.App.Audio
 {
@@ -27,6 +28,8 @@ namespace LibrePlay.App.Audio
         private int _head, _tail, _count;
         public bool Available { get; private set; }
         public string InitError { get; private set; }
+        public long QuantaServed { get; private set; }
+        public string LastQuantumError { get; private set; }
 
         public async Task<bool> InitializeAsync()
         {
@@ -90,6 +93,12 @@ namespace LibrePlay.App.Audio
 
         private unsafe void OnQuantumStarted(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
         {
+            try { FillQuantum(sender, args); QuantaServed++; }
+            catch (Exception ex) { if (LastQuantumError == null) { LastQuantumError = ex.Message; Log.Err("audio quantum fill failed", ex); } }
+        }
+
+        private unsafe void FillQuantum(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
+        {
             int need = args.RequiredSamples;
             if (need <= 0) return;
             int floats = need * Channels;
@@ -97,7 +106,10 @@ namespace LibrePlay.App.Audio
             using (var buffer = frame.LockBuffer(AudioBufferAccessMode.Write))
             using (var reference = buffer.CreateReference())
             {
-                ((IMemoryBufferByteAccess)reference).GetBuffer(out byte* bytes, out uint capacity);
+                // C#/WinRT: the projected reference is not a raw COM object, so a direct cast to
+                // the IUnknown byte-access interface throws. Use CsWinRT's As<T>() (QueryInterface).
+                var byteAccess = reference.As<IMemoryBufferByteAccess>();
+                byteAccess.GetBuffer(out byte* bytes, out uint capacity);
                 float* dst = (float*)bytes;
                 lock (_lock)
                 {

@@ -26,7 +26,9 @@ Added on request (originally excluded because Windows has no AAC-ELD decoder). T
 full pipeline is implemented: audio RTP receive on UDP 7002/7003 → AES-CBC decrypt
 → AAC-ELD decode via native fdk-aac (P/Invoke to libfdk-aac-2.dll) → PCM → WinRT
 AudioGraph playback.
-Verified on this machine: the AudioGraph playback path initialises and runs; and
+Verified on this machine: the AudioGraph playback path initialises AND serves audio
+quanta from PCM cleanly (self-test: 40 quanta, no error — after fixing a WinRT
+IMemoryBufferByteAccess cast bug that had made audio silent); and
 with the real fdk-aac (libfdk-aac-2.dll, fetched from the official MSYS2 repo) the
 **AAC-ELD decoder binding is verified** — aacDecoder_Open + aacDecoder_ConfigRaw
 succeed (rc=0), the PCM frame size is correct (1920B = 480×2×16-bit), and dispose

@@ -91,6 +91,19 @@ namespace LibrePlay.App.SelfTest
             }
             Console.WriteLine();
 
+            // 6) Audio playback path (WinRT AudioGraph frame server).
+            Console.WriteLine("Running audio playback self-test (WinRT AudioGraph)...");
+            try
+            {
+                var (aok, asum2) = Audio.AudioPlaybackSelfTest.RunAsync().GetAwaiter().GetResult();
+                Console.WriteLine($"  [{(aok ? "PASS" : "FAIL")}] {asum2}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"  [WARN] audio playback self-test threw: {ex.Message}");
+            }
+            Console.WriteLine();
+
             // GPU is optional (CPU fallback is proven), so it doesn't gate OVERALL.
             bool ok = report.Passed && decodeOk;
             Console.WriteLine("======================================================================");
