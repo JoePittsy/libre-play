@@ -56,14 +56,44 @@ AirPlay every plist "data" value is already a `byte[]`, so that branch was dead;
 it now throws `NotSupportedException` instead of depending on an insecure,
 removed serializer.
 
-## Audio is stripped, not stubbed
+## Audio is stripped, not stubbed — SUPERSEDED
 
-`AudioListener`, the `Decoders/*` (AAC/ALAC/PCM), `Models/Audio/*`,
-`CodecLibrariesConfig`, `DumpConfig`, `LibraryLoader` and the `WriteWavHeader`
-helper are gone. `AirTunesListener`'s audio SETUP branch (type 96), the audio
-FLUSH path, and the audio-listener start are removed. `IRtspReceiver.OnPCMData`
-and `IAirPlayReceiver.OnPCMDataReceived` are removed. The receiver negotiates
+*(Original decision, kept for the record:)* `AudioListener`, the `Decoders/*`,
+`Models/Audio/*`, `LibraryLoader` etc. were removed and the receiver negotiated
 video (stream type 110) only.
+
+**Superseded on user request:** mirroring audio was re-added, with the user
+explicitly approving the one exception to the no-native-deps rule it requires —
+AAC-ELD has no Windows decoder, so `libfdk-aac-2.dll` (fetched from the official
+MSYS2 repo, kept out of git for licence reasons) is loaded at runtime if present
+next to the exe; absent, audio is off and video is unaffected. Playback is a
+WinRT `AudioGraph` (managed). Later, "AirPlay just this video" (/play) gained the
+URL's own audio track via the MF SourceReader (no extra native dep).
+
+## Two audio buffering strategies, not one
+
+Mirroring and /play are opposite audio problems, and one pipeline served both
+badly (user-directed split). `AudioPlayer` selects a strategy on the shared
+ring (`AirPlay.Utils.PcmRing`, platform-free and unit-tested):
+- **LiveEdge** (mirroring): ≤~120ms queued, oldest dropped — real-time, matches
+  the video path's present-latest. Fixed a constant ~1s audio lag.
+- **Buffered** (/play): never trims, 4s depth, flush-on-seek, hold-on-pause —
+  continuity over latency. The live-edge trim had been discarding the reader's
+  audio bursts.
+The RAOP jitter buffer waits only a short resend window for lost packets
+(default 16 packets) before skipping the gap; waiting until the buffer filled
+(~11s) silenced lossy streams.
+
+## Memory: Workstation GC + a blocking valve, after the 12GB incident
+
+After the leak's root cause (an infinite audio dequeue loop — see NOTES) was
+fixed, the defence-in-depth stays: explicit Workstation+Concurrent GC with
+`ConserveMemory=5`/`RetainVM=false` (mirroring allocates LOH-sized buffers that
+the default settings hoard), a bounded decoder input queue (16, not 256 — MB-
+sized AUs make deep queues hold hundreds of MB live), and a memory valve on a
+**threadpool** timer (a Background-priority DispatcherTimer is starved during
+mirroring) that forces a *blocking* LOH-compacting GC above 1GB
+(`LIBREPLAY_MEMVALVE_MB`; non-blocking collection proved unable to keep up).
 
 ## mDNS
 
@@ -94,7 +124,14 @@ SteeBono's port wiring is preserved: RTSP/pairing control on `AirTunesPort`
 data channel on `AirPlayPort` (default 7000, advertised as `_airplay._tcp`). I
 did not second-guess this; it is the layer the brief says to build on.
 
-## Video path — MediaStreamSource chosen; Vortice fallback NOT built
+## Video path — MediaStreamSource chosen; Vortice fallback NOT built — SUPERSEDED
+
+**Superseded after real-device testing:** the frame-server path stalled its
+presentation clock on live streams (~7-9s in) and was replaced with a direct
+Media Foundation H.264 decoder MFT plus a D3D11 video-processor for NV12→BGRA
+(full-range BT.709) — effectively the "Vortice fallback" became the primary.
+Details and the evidence trail are in NOTES ("Video path"). The original
+reasoning below is kept for the record.
 
 The brief: implement `MediaStreamSource` (BufferTime=0, RealTimePlayback=true)
 first, measure end-to-end latency, and switch to Vortice MediaFoundation + D3D11

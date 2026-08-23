@@ -10,8 +10,5 @@ namespace AirPlay.Models
 		public ushort LastSeqNum { get; set; }
 
 		public RaopBufferEntry[] Entries = new RaopBufferEntry[AudioListener.RAOP_BUFFER_LENGTH];
-
-		public int BufferSize { get; set; }
-		public byte[] Buffer { get; set; }
 	}
 }

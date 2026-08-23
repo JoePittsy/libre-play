@@ -37,6 +37,10 @@ namespace LibrePlay.App
             }
             Log.Init();
             AirPlay.ProtocolDiag.Sink = Log.Info;   // capture mirroring payload/decrypt diagnostics
+            // Per-frame protocol logging (mirror packet types, emitted frames) is off by default —
+            // ~10k lines/session of churn. LIBREPLAY_VERBOSE=1 re-enables it for diagnosis.
+            AirPlay.ProtocolDiag.Verbose = Environment.GetEnvironmentVariable("LIBREPLAY_VERBOSE") == "1";
+            if (AirPlay.ProtocolDiag.Verbose) Log.Info("verbose protocol diagnostics ON (LIBREPLAY_VERBOSE=1)");
 
             // Process-wide crash capture: previously a crash left the log ending mid-stream with
             // no cause. Log every unhandled exception (and keep the UI alive where we can).

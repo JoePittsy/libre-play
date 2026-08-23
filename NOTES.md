@@ -88,6 +88,42 @@ iPhone. What actually works:
   pauses the video stream for several seconds (only heartbeats), which looks
   like a freeze but recovers on its own.
 
+## Audio path (mirroring + URL playback; after real-device testing)
+
+Two genuinely different use cases share one output (a WinRT `AudioGraph` frame-
+input node fed from a PCM ring, `AirPlay.Utils.PcmRing`) but use opposite
+buffering strategies (`AudioPlayer.SetStrategy`):
+
+- **LiveEdge (mirroring).** RAOP UDP (7002/7003) → AES-CBC decrypt → AAC-ELD via
+  native fdk-aac → PCM. Real-time rules: keep at most ~120ms queued
+  (`LIBREPLAY_AUDIO_MS`), drop the oldest — same philosophy as present-latest for
+  video. Without the trim the ring settled ~1s deep and audio lagged video by ~1s.
+  On packet loss the jitter buffer waits only a short resend window (~16 packets,
+  `LIBREPLAY_AUDIO_RESEND`) then skips the gap — waiting until the buffer filled
+  (~11s) made lossy streams (TikTok) effectively silent.
+- **Buffered (AirPlay-video `/play`).** The URL's own audio track is decoded by the
+  MF SourceReader to PCM (44.1k/2/16). Buffered-media rules: NEVER trim (the reader
+  delivers audio in bursts ahead of the paced video; trimming those bursts caused
+  stutter), 4s of depth, flush on seek, and pause holds the ring in place
+  (silence without consuming) so pause/resume stays in sync.
+
+### The 12GB leak (war story, in full in the commit log)
+
+A real session ballooned to 12-18GB and pegged the machine. Every headless
+harness (`--memtest`, `--memchurn`) measured flat — the leak needed a *lost audio
+packet* to trigger. The chain that found it: per-10s memory telemetry → per-GC-
+generation telemetry (all growth on the LOH, gen0/1/2 flat) → a full `dotnet-dump`
+taken DURING casting, whose `dumpheap -stat` named it: a single `List<PcmData>`
+backing array of 12.9GB. Root cause: on a missing packet, `RaopBufferDequeue`
+returned a non-null buffer without advancing `FirstSeqNum`, so the caller's
+`while (Dequeue() != null)` loop appended a `PcmData` forever. Fixed + regression-
+locked (`AudioDequeueLeakTests`, verified to fail on the old code). Defence in
+depth kept: bounded decoder queue, memory valve (blocking LOH-compacting GC above
+1GB on a threadpool timer — a Background-priority DispatcherTimer is starved
+during mirroring and never fired), Workstation+Concurrent GC with ConserveMemory.
+Lesson: the harness can only catch what it exercises; the dump ended a day of
+plausible-but-wrong theories.
+
 ## Dead ends / things that bit me
 
 - **Abandoned crypto packages.** The original four crypto NuGets don't belong on

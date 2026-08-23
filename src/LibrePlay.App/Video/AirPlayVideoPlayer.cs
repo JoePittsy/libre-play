@@ -73,6 +73,11 @@ namespace LibrePlay.App.Video
             _thread = new Thread(() => Run(url)) { IsBackground = true, Name = "AirPlayVideoPlayer" };
             _thread.Start();
             Log.Info($"AirPlay-video player starting: {url} @ {startPositionSeconds:F1}s");
+            // HLS is MF SourceReader's weak spot — flag it up front so a failed/odd playback is
+            // immediately attributable to the source format rather than our pipeline.
+            if (url != null && url.IndexOf(".m3u8", StringComparison.OrdinalIgnoreCase) >= 0)
+                Log.Warn("AirPlay-video URL is an HLS playlist (.m3u8): Media Foundation SourceReader " +
+                         "support for HLS is unreliable — expect possible failure or stutter");
         }
 
         public void SetRate(double rate) { _rate = rate; Log.Info($"AirPlay-video rate={rate}"); }

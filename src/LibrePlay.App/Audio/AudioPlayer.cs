@@ -39,21 +39,19 @@ namespace LibrePlay.App.Audio
 
         private AudioGraph _graph;
         private AudioFrameInputNode _input;
-        private readonly object _lock = new object();
         // 4s capacity: LiveEdge only ever uses ~120ms of it, but Buffered (URL playback) wants
-        // real depth to ride out network jitter in the source stream.
-        private float[] _ring = new float[SampleRate * Channels * 4];
-        private int _head, _tail, _count;
+        // real depth to ride out network jitter in the source stream. The buffering behaviour
+        // itself lives in the platform-free, unit-tested AirPlay.Utils.PcmRing.
+        private readonly AirPlay.Utils.PcmRing _ring = new(SampleRate * Channels * 4);
         public bool Available { get; private set; }
         public string InitError { get; private set; }
         public long QuantaServed { get; private set; }
         public string LastQuantumError { get; private set; }
 
-        // Cap on standing buffered audio. The ring only ever dropped when physically full (~1s),
-        // so after the initial burst it sat ~1s deep and every sound played ~1s late. Mirroring is
-        // real-time, so we keep the buffer shallow (like present-latest for video): never let more
-        // than this much audio queue up — drop the oldest to stay near the live edge. Overridable
-        // via LIBREPLAY_AUDIO_MS for tuning; default 120ms (a couple of AAC-ELD frames of slack).
+        // Cap on standing buffered audio in LiveEdge mode. The ring originally only dropped when
+        // physically full (~1s), so after the initial burst it sat ~1s deep and every sound played
+        // ~1s late. Mirroring is real-time, so we keep the buffer shallow (like present-latest for
+        // video). Overridable via LIBREPLAY_AUDIO_MS; default 120ms (a couple of ELD frames of slack).
         private static readonly int _maxBufferedSamples = ResolveMaxBuffered();
         private static int ResolveMaxBuffered()
         {
@@ -64,7 +62,7 @@ namespace LibrePlay.App.Audio
         }
 
         /// <summary>Currently buffered audio, in milliseconds (diagnostics).</summary>
-        public double BufferedMs { get { lock (_lock) return _count * 1000.0 / (SampleRate * Channels); } }
+        public double BufferedMs => _ring.Count * 1000.0 / (SampleRate * Channels);
 
         private volatile AudioStrategy _strategy = AudioStrategy.LiveEdge;
         public AudioStrategy Strategy => _strategy;
@@ -79,9 +77,15 @@ namespace LibrePlay.App.Audio
         {
             if (_strategy == strategy) return;
             _strategy = strategy;
+            _ring.LiveEdgeLimit = strategy == AudioStrategy.LiveEdge ? _maxBufferedSamples : 0;
             Hold = false;      // a strategy change is always a fresh start — never begin muted
             Reset();
             Log.Info($"audio strategy -> {strategy}");
+        }
+
+        public AudioPlayer()
+        {
+            _ring.LiveEdgeLimit = _maxBufferedSamples;   // default strategy is LiveEdge
         }
 
         public async Task<bool> InitializeAsync()
@@ -130,33 +134,9 @@ namespace LibrePlay.App.Audio
         public void EnqueuePcm16(byte[] pcm, int length)
         {
             if (!Available || pcm == null || length < 4) return;
-            bool liveEdge = _strategy == AudioStrategy.LiveEdge;
-            lock (_lock)
-            {
-                for (int i = 0; i + 1 < length; i += 2)
-                {
-                    if (_count >= _ring.Length)
-                    {
-                        if (liveEdge) _head = (_head + 1) % _ring.Length; // full: overwrite oldest
-                        else break;                                       // Buffered: never lose queued audio
-                    }
-                    short s = (short)(pcm[i] | (pcm[i + 1] << 8));
-                    _ring[_tail] = s / 32768f;
-                    _tail = (_tail + 1) % _ring.Length;
-                    if (_count < _ring.Length) _count++;
-                }
-
-                // LiveEdge (mirroring): keep only the freshest _maxBufferedSamples so playback
-                // tracks the live edge. Without this the buffer settled ~1s deep and audio lagged
-                // video by ~1s. Buffered (URL playback) must NEVER do this — the reader delivers
-                // audio in bursts ahead of the paced video, and trimming those bursts was exactly
-                // what made /play audio stutter and gap.
-                if (liveEdge && _count > _maxBufferedSamples)
-                {
-                    _head = (_head + (_count - _maxBufferedSamples)) % _ring.Length;
-                    _count = _maxBufferedSamples;
-                }
-            }
+            // Strategy behaviour (LiveEdge trims to the freshest ~120ms; Buffered never trims)
+            // lives inside PcmRing, driven by LiveEdgeLimit — see PcmRingTests for the contract.
+            _ring.WritePcm16(pcm, length);
         }
 
         private unsafe void OnQuantumStarted(AudioFrameInputNode sender, FrameInputNodeQuantumStartedEventArgs args)
@@ -178,27 +158,14 @@ namespace LibrePlay.App.Audio
                 // the IUnknown byte-access interface throws. Use CsWinRT's As<T>() (QueryInterface).
                 var byteAccess = reference.As<IMemoryBufferByteAccess>();
                 byteAccess.GetBuffer(out byte* bytes, out uint capacity);
-                float* dst = (float*)bytes;
-                if (Hold)
-                {
-                    for (int i = 0; i < floats; i++) dst[i] = 0f; // paused: silence, keep the ring
-                }
-                else lock (_lock)
-                {
-                    for (int i = 0; i < floats; i++)
-                    {
-                        if (_count > 0) { dst[i] = _ring[_head]; _head = (_head + 1) % _ring.Length; _count--; }
-                        else dst[i] = 0f; // underrun → silence
-                    }
-                }
+                var dst = new Span<float>(bytes, floats);
+                if (Hold) dst.Clear();      // paused: silence, keep the ring in place
+                else _ring.Read(dst);       // fills; shortfall is zeroed (underrun → silence)
             }
             sender.AddFrame(frame);
         }
 
-        public void Reset()
-        {
-            lock (_lock) { _head = _tail = _count = 0; }
-        }
+        public void Reset() => _ring.Reset();
 
         public void Dispose()
         {

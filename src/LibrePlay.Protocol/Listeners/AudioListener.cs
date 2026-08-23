@@ -248,15 +248,16 @@ namespace AirPlay.Listeners
             var audio_buffer_size = 480 * 4;
             var raop_buffer = new RaopBuffer();
 
-            raop_buffer.BufferSize = audio_buffer_size * RAOP_BUFFER_LENGTH;
-            raop_buffer.Buffer = new byte[raop_buffer.BufferSize];
-
-            for (int i=0; i < RAOP_BUFFER_LENGTH; i++) {
-		        var entry = raop_buffer.Entries[i];
+            // Each entry gets its own buffer. The lifted code allocated one big 2MB backing array
+            // and sliced entries with Buffer.Skip(i).Take(size) — which (a) sliced OVERLAPPING
+            // windows (off by i bytes, not i*size) and (b) copied via ToArray() anyway, so the big
+            // array was pure waste held for the session's lifetime.
+            for (int i = 0; i < RAOP_BUFFER_LENGTH; i++)
+            {
+                var entry = raop_buffer.Entries[i];
                 entry.AudioBufferSize = audio_buffer_size;
-		        entry.AudioBufferLen = 0;
-		        entry.AudioBuffer = (byte[]) raop_buffer.Buffer.Skip(i).Take(audio_buffer_size).ToArray();
-
+                entry.AudioBufferLen = 0;
+                entry.AudioBuffer = new byte[audio_buffer_size];
                 raop_buffer.Entries[i] = entry;
             }
 
@@ -419,7 +420,12 @@ namespace AirPlay.Listeners
                 _audioDelivered++;
 
                 if (noResend) return entry.AudioBuffer;
-                return length > 0 ? entry.AudioBuffer.Take(length).ToArray() : Array.Empty<byte>();
+                if (length <= 0) return Array.Empty<byte>();
+                // Copy out: entry.AudioBuffer is reused for a later packet while the returned PCM
+                // is still queued for delivery. Plain Array.Copy, not LINQ (this runs ~92x/sec).
+                var pcmOut = new byte[length];
+                Array.Copy(entry.AudioBuffer, pcmOut, length);
+                return pcmOut;
             }
         }
 

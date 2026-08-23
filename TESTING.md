@@ -102,9 +102,33 @@ To turn audio on, put **`libfdk-aac-2.dll`** in the **same folder as
    (`libgcc_s_seh-1.dll`, `libwinpthread-1.dll`, `libstdc++-6.dll`).
 
 The Diagnostics panel's **Audio** line shows the state: "On (WinRT AudioGraph)",
-"Off — libfdk-aac-2.dll not found…", or an audio-device error. Note: audio is only
-attempted for screen *mirroring*; DRM apps (Netflix) won't produce audio either.
-A/V lip-sync is untuned in this first version.
+"Off — libfdk-aac-2.dll not found…", or an audio-device error. Mirroring audio is
+device-verified (in sync, survives packet loss). DRM apps (Netflix) won't produce
+audio either. "AirPlay just this video" (/play) also plays the URL's own audio
+track — that path is newer and rougher (see UNKNOWNS).
+
+## Diagnostic flags, env vars, and the log
+
+The log is at `%APPDATA%\LibrePlay\libreplay-log*.txt` (rolls daily) and every
+~10s records four telemetry lines worth reading when something is off:
+- `mem: workingSet/private/gcHeap/threads` — should stay ~flat (~300MB casting).
+- `gc: … loh=…` — which GC generation holds the memory (LOH = big buffers).
+- `audio: strategy/hold/pcmPackets/quantaServed/buffered/lastErr` — pcmPackets
+  rising = decoded audio flowing; quantaServed rising = the speakers consuming
+  it; buffered ~≤120ms in mirroring (LiveEdge), deeper is fine for /play
+  (Buffered).
+- `raop: received/delivered/skipped/waited` — packet loss and whether the jitter
+  buffer is skipping gaps (healthy) or stalling.
+
+Command-line flags: `--selftest` (full offline verification), `--memtest`
+(decoder/GPU/present memory stress), `--memchurn` (allocation smoke-test; note:
+it never reproduced the real 12GB leak — that was the audio dequeue loop).
+
+Env vars: `LIBREPLAY_AUDIO_MS` (mirroring live-edge audio buffer, default 120),
+`LIBREPLAY_AUDIO_RESEND` (packets to wait for a lost-packet resend, default 16),
+`LIBREPLAY_MEMVALVE_MB` (memory-valve threshold, 0 disables, default 1024),
+`LIBREPLAY_VERBOSE=1` (per-frame protocol logging — ~10k lines/session, for
+diagnosis only).
 
 ## Failure modes and what to capture
 

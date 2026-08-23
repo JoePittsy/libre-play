@@ -117,12 +117,13 @@ namespace LibrePlay.App.Video
         }
 
         /// <summary>
-        /// Reproduces the real leak: allocate a fresh <paramref name="auBytes"/> buffer per frame
-        /// (as the receive path does for high-bitrate video) and push it through the decoder, so
-        /// the buffers become LOH garbage at 60fps. Runs the loop TWICE — once with no intervention
-        /// (heap balloons, as on the device) and once applying the AppController valve logic every
-        /// simulated second (blocking LOH-compacting GC above 1GB) — and reports the peak heap of
-        /// each so the bound is proven, not hoped for.
+        /// LOH-allocation smoke-test (--memchurn): an all-core firehose of fresh multi-MB buffers
+        /// per frame through the decoder, with and without the AppController memory valve.
+        /// HONESTY NOTE: this harness did NOT reproduce the real 12GB device leak — the GC kept up
+        /// in every headless configuration tried. The actual leak was an infinite dequeue loop in
+        /// the audio RAOP path (found via a live heap dump; regression-locked by
+        /// AudioDequeueLeakTests). Kept because it exercises decoder + GC + valve under allocation
+        /// pressure and would catch a future genuine per-frame video retention.
         /// </summary>
         public static void RunLohChurn(int frames, int auBytes)
         {
@@ -216,8 +217,12 @@ namespace LibrePlay.App.Video
             Console.WriteLine($"  peak, NO valve            : {peakNo / 1048576}MB");
             Console.WriteLine($"  peak, background-timer    : {peakBg / 1048576}MB");
             Console.WriteLine(peakBg < 2L * 1024 * 1024 * 1024
-                ? "  BACKGROUND-TIMER VALVE BOUNDS THE HEAP UNDER 2GB: PASS"
-                : "  valve did NOT bound the heap: FAIL");
+                ? "  allocation smoke-test: heap stayed bounded (PASS)"
+                : "  heap was NOT bounded: FAIL");
+            Console.WriteLine();
+            Console.WriteLine("  NOTE: this harness never reproduced the real device leak. That was an");
+            Console.WriteLine("  infinite dequeue loop in the audio RAOP path (see AudioDequeueLeakTests),");
+            Console.WriteLine("  found via a live heap dump. Kept as a decoder/GC allocation smoke-test.");
         }
 
         private static void Sample(string label)

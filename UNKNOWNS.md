@@ -21,47 +21,38 @@ SteeBono, while the actual pair-setup public key is derived from the fixed seed
 stricter iOS build could reject the receiver. Fix if needed: derive the TXT `pk`
 from the real Ed25519 public key.
 
-## Mirroring audio (AAC-ELD) — built; playback verified, decode needs a codec DLL
-Added on request (originally excluded because Windows has no AAC-ELD decoder). The
-full pipeline is implemented: audio RTP receive on UDP 7002/7003 → AES-CBC decrypt
-→ AAC-ELD decode via native fdk-aac (P/Invoke to libfdk-aac-2.dll) → PCM → WinRT
-AudioGraph playback.
-Verified on this machine: the AudioGraph playback path initialises AND serves audio
-quanta from PCM cleanly (self-test: 40 quanta, no error — after fixing a WinRT
-IMemoryBufferByteAccess cast bug that had made audio silent); and
-with the real fdk-aac (libfdk-aac-2.dll, fetched from the official MSYS2 repo) the
-**AAC-ELD decoder binding is verified** — aacDecoder_Open + aacDecoder_ConfigRaw
-succeed (rc=0), the PCM frame size is correct (1920B = 480×2×16-bit), and dispose
-is clean after fixing a heap-corruption bug in the lifted code (see below).
-NOT verifiable here (residual risks):
-  - **Decoding real ELD frames from a device.** Open/config are proven, and Fill/
-    DecodeFrame use the same binding pattern, but no actual iOS ELD access unit has
-    been decoded to PCM — that's device-verified. If it's silent/garbled, the log
-    shows the decoder error code per frame.
-  - The audio listener only starts if `libfdk-aac-2.dll` is next to the exe;
-    otherwise audio is disabled and video is unaffected.
-  - **A/V sync.** Audio is played as it arrives via a ~1s ring buffer with the
-    decoder's own timing; lip-sync against the video path is untuned and unverified.
-  - **Decrypt/format specifics** (AES-CBC keying, ELD ASC config, 480-sample
-    frames) are lifted from SteeBono and unverified against a live device.
+## Mirroring audio (AAC-ELD) — RESOLVED: verified on a real iPhone
+The full pipeline works on-device: RAOP UDP 7002/7003 → AES-CBC decrypt → AAC-ELD
+decode via native fdk-aac → PCM → WinRT AudioGraph. Confirmed by ear (Balatro
+music + interaction sounds in sync) and by telemetry (`audio:` log line —
+pcmPackets/quantaServed rising, buffered ~≤120ms, no errors).
+The road there (details in NOTES / commit log): a WinRT byte-access cast bug made
+it silent; a control/data thread race crashed it; a missing-packet infinite loop
+in the RAOP dequeue leaked 12GB (heap-dump-diagnosed, regression-locked); a ~1s
+standing ring depth made audio lag video by ~1s (fixed by live-edge trim,
+`LIBREPLAY_AUDIO_MS`); and waiting ~11s for lost-packet resends silenced lossy
+streams like TikTok (fixed by a short resend window, `LIBREPLAY_AUDIO_RESEND`).
+Residual: the audio listener only starts if `libfdk-aac-2.dll` is next to the
+exe; otherwise audio is disabled and video is unaffected.
 
-## AirPlay-video ("AirPlay just this video") — built; player verified, iOS/HLS not
-Added on request (beyond the original brief, which excluded HLS/video streaming).
-The URL player is verified headlessly (`--selftest` writes a real H.264 MP4 and
-plays it back through the actual `AirPlayVideoPlayer`: open URL → decode → present).
-Unverified without the device / network:
-  - Whether iOS actually drives our persistent control listener on the AirPlay
-    port with the /play, /rate, /scrub, /stop, /playback-info sequence we
-    implemented (the handshake is written to the known AirPlay-video protocol, not
-    a captured trace).
-  - **HLS (.m3u8):** MP4 playback is proven, but Windows Media Foundation's
-    SourceReader does not reliably open HLS playlists, and iOS often hands over
-    HLS. Progressive MP4 URLs (some Reddit/Safari content) will play; HLS may not.
+## AirPlay-video ("AirPlay just this video") — partially working; ROUGHEST AREA
+The iOS handshake works on-device (real /play requests arrive and play), video
+plays for progressive MP4, and the URL's own audio track is now decoded
+(SourceReader → PCM 44.1k/2/16) into the shared AudioGraph using a dedicated
+**Buffered** strategy (never trims, 4s depth, flush-on-seek, hold-on-pause) —
+distinct from mirroring's LiveEdge strategy. Still open:
+  - **User-reported "very dodgy" on TikTok, not yet re-tested since the Buffered
+    strategy split.** Next diagnostic: the log prints the /play URL — if it's an
+    HLS playlist (.m3u8, now flagged with an explicit warning at open) the
+    problem is the source format, not our pipeline.
+  - **HLS (.m3u8):** MF's SourceReader does not reliably open HLS, and iOS often
+    hands over HLS. Progressive MP4 plays; HLS may not. A real fix likely means a
+    different media backend for HLS.
+  - **A/V sync is approximate:** video paces to its own PTS, audio plays on the
+    graph clock as delivered. Continuity is fixed; a constant audio lead/lag
+    would need PTS-based alignment (known, non-trivial next step).
   - **DRM:** Netflix/Disney+/Apple TV hand over FairPlay-encrypted HLS — cannot be
     played (no keys). This fails gracefully (logged, share not crashed).
-  - The mirror↔video port hand-off (stop mirroring listener → bind control
-    listener and vice-versa) works in the self-test but is timing-sensitive on
-    real hardware.
 
 ## RESOLVED — verified against a real iPhone
 Live screen mirroring works end to end on a real iPhone, including through an app
@@ -83,11 +74,12 @@ now **encodes real H.264 with Windows' encoder MFT and decodes it back through
 the app's exact decode path**, asserting continuous decoded frames at the right
 size with non-trivial pixels (~11 ms latency). So decode itself is verified on
 this machine. What a real device still exercises for the first time:
-  - Whether iOS's actual H.264 (its specific SPS/PPS, long P-frame GOPs) decodes
-    as cleanly as the encoder-round-trip stream (very likely — same decoder).
-  - Colour fidelity: the NV12→BGRA conversion assumes BT.709 limited-range. If
-    iOS mirrors as full-range or BT.601 the colours will look slightly off
-    (easy tweak in `MfH264Decoder.ConvertNv12ToBgra`).
+  - iOS's actual H.264 decodes cleanly — confirmed on-device (continuous decode
+    through app launches, rotations, hour-long sessions).
+  - Colour fidelity — RESOLVED on-device: iOS mirrors **full-range BT.709**; both
+    the GPU video-processor path and the CPU fallback now convert accordingly,
+    and the coded-frame padding (green right edge) is cropped to the
+    minimum-display-aperture.
 
 ## 4. End-to-end decode latency  — measured in the self-test
 Decode latency through the real path measures ~7-27 ms per frame in the
