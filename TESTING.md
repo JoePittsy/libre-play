@@ -1,0 +1,105 @@
+# TESTING — how to test LibrePlay with your iPhone
+
+I could not test against a real iPhone (none available during the build), so this
+is the exact procedure for **you** to run. Please follow it in order and, if it
+fails, capture what each step below asks for and send it back.
+
+## 0. Build / get the app
+
+One command produces the single self-contained exe (the RID and single-file
+settings live in the csproj):
+
+```bash
+dotnet publish src/LibrePlay.App/LibrePlay.App.csproj -c Release
+```
+
+The exe lands at:
+`src/LibrePlay.App/bin/Release/net10.0-windows10.0.26100.0/win-x64/publish/LibrePlay.exe`
+(a prebuilt copy is also in `publish/LibrePlay.exe`).
+
+Before anything else, confirm the offline self-test passes on your machine:
+
+```bash
+LibrePlay.exe --selftest
+```
+
+Expect `OVERALL: PASS` and a report written to
+`%TEMP%\libreplay-selftest.txt`. If this fails, capture that file — the problem
+is local (build/GPU/mDNS), not the iPhone.
+
+## 1. Same network
+
+- PC and iPhone must be on the **same Wi-Fi / subnet**.
+- Prefer a home/office network. Public Wi-Fi and "client isolation" / guest
+  networks block the device-to-device traffic AirPlay needs.
+
+## 2. Launch LibrePlay
+
+Double-click `LibrePlay.exe`. You should see:
+
+- A dark window titled **LibrePlay** with "Waiting for an iPhone…" in the middle.
+- Bottom-left status: `Advertising as "LibrePlay" — waiting for an iPhone.`
+- A **Diagnostics** panel on the right.
+
+**First run** may pop a firewall message:
+- If you launched **as Administrator**, it creates the firewall rules and says so.
+- If **not**, it explains which ports to allow (UDP 5353; TCP+UDP 5000 and 7000).
+  Windows may also show its own "Allow LibrePlay on private networks?" prompt —
+  click **Allow**. For the smoothest first run, right-click ▸ **Run as
+  administrator** once so the rules get created for you.
+
+### Check the diagnostics panel before you try the phone
+- **Network profile** must not say **Public**. If it does, there's a red
+  "⚠ blocks discovery" note and a **Set to Private** button — click it (needs
+  admin). Public profile is the #1 reason the phone can't see the PC.
+- **VPN / virtual adapters**: if it warns about a VPN/Tailscale/virtual adapter,
+  either pick your real Wi-Fi adapter from the **Network adapter** dropdown, or
+  turn the VPN off. A VPN adapter will happily swallow the advertisement.
+- **Network adapter**: if your PC has several NICs, choose the one on your Wi-Fi.
+
+## 3. Start mirroring from the iPhone
+
+1. Open **Control Centre** (swipe down from the top-right corner).
+2. Tap **Screen Mirroring**.
+3. Within a few seconds **LibrePlay** should appear in the list. Tap it.
+
+What you should see, in order:
+- On the PC, status changes to **Connected — mirroring** and the "Waiting…"
+  overlay disappears.
+- Your iPhone screen appears in the window within ~1 second.
+- The Diagnostics panel's **Live stream** shows a resolution (e.g. 1920x1080 or
+  your device's), a bitrate in Mbps, a decode latency in ms, and a rising frame
+  count.
+- Resize the window, press **F11** for fullscreen (Esc/F11 to exit), toggle
+  **Always on top** — the video should track all of these.
+
+## 4. Things to try
+
+- Rotate the phone → the picture should follow.
+- Play a normal video (Photos, YouTube in-app) → should mirror fine.
+- Open **Netflix / Disney+ / Apple TV** and play protected content → you'll get a
+  **black screen**, and the panel shows a red note explaining this is expected
+  (FairPlay DRM), not a bug.
+- Lock the phone / stop mirroring → the window returns to "Waiting…", and
+  starting mirroring again should reconnect automatically.
+
+## Failure modes and what to capture
+
+| Symptom | Most likely cause | What to do / capture |
+|---|---|---|
+| LibrePlay never appears in the iPhone's list | Public network profile, VPN adapter, firewall, or different subnet | Screenshot the **Diagnostics** panel; note network profile + any VPN warning; confirm both devices' Wi-Fi network names. |
+| Appears in list, tap does nothing / spins / errors | Pairing or FairPlay handshake rejected by iOS (see UNKNOWNS #1/#2) | Note the exact iOS behaviour (spinner? error toast?). If you can, run `LibrePlay.exe` from a terminal and copy the console lines around the connection (they log pair-verify / SETUP). |
+| Connects, but window stays black (non-DRM content) | Decode/render issue (this path is unverified without a device) | Note the **Live stream** stats: is bitrate > 0? frames decoded rising? decode latency? Send `%APPDATA%\LibrePlay\` if present and a screenshot of the panel. |
+| Connects, black only in Netflix/Disney+ | Expected — FairPlay-protected content | Nothing to fix. |
+| Video is laggy / high latency | Network or decode path | Report the **decode latency** and **bitrate** shown in the panel, and whether "dropped" is climbing. |
+| Disconnects after a while | Session teardown / watchdog | Note how long it lasted and whether it auto-recovered when you re-tapped LibrePlay. |
+
+### The single most useful thing to capture
+Run from a terminal so you get the log:
+```bash
+"…\publish\LibrePlay.exe"
+```
+and copy everything the console prints from the moment you tap **LibrePlay** on
+the phone through to either the picture appearing or the failure. Those lines
+(`Client connected`, `PairVerified: …`, `ET:`, SETUP handling, any exception)
+tell us exactly which stage broke.

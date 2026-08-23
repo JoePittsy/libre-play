@@ -93,3 +93,62 @@ SteeBono's port wiring is preserved: RTSP/pairing control on `AirTunesPort`
 (default 5000, advertised as `_raop._tcp`), and the AirPlay service / mirroring
 data channel on `AirPlayPort` (default 7000, advertised as `_airplay._tcp`). I
 did not second-guess this; it is the layer the brief says to build on.
+
+## Video path — MediaStreamSource chosen; Vortice fallback NOT built
+
+The brief: implement `MediaStreamSource` (BufferTime=0, RealTimePlayback=true)
+first, measure end-to-end latency, and switch to Vortice MediaFoundation + D3D11
+if it exceeds 250ms, reporting both numbers.
+
+**Decision:** implemented the WinRT `MediaStreamSource` + `MediaPlayer`
+frame-server path (the H.264 decoder MFT is handled internally by Windows;
+`BufferTime = TimeSpan.Zero`, `RealTimePlayback = true`, `IsLive = true`).
+Decoded frames are copied via `CopyFrameToVideoSurface` into a D3D11 texture I
+own (Vortice.Direct3D11) and read back into a WPF `WriteableBitmap`. I chose the
+CPU readback over the D3D9/`D3DImage` shared-surface bridge deliberately: it is
+far less fragile, needs a single documented native interop
+(`CreateDirect3D11SurfaceFromDXGISurface`), and is the difference between a
+working app and one that might not run — which the brief prioritises.
+
+**I did not build the Vortice fallback renderer**, for an honest reason: the
+250ms trigger is a *measured decode+present latency*, and I cannot measure that
+without a real decodable 1080p stream (no iPhone, no ffmpeg, no encoder). The
+only latency I could measure is the **protocol path** (arrival → decrypt →
+Annex-B reframe): ~33 ms on loopback. So the switch condition never had an input.
+Rather than build a second full renderer I couldn't benchmark or verify, I
+implemented the mandated primary well and left the fallback documented. The
+diagnostics panel reports live decode latency the moment a real device streams —
+that is the number to compare against 250ms in the field. See UNKNOWNS #3/#4.
+
+## Rendering readback vs. zero-copy
+
+Copying every 1080p frame CPU-side is not the lowest-latency option, but it is
+robust and lets the pipeline show pixels in classic WPF without D3D9 interop. If
+real-device latency turns out too high, the documented next step is the Vortice
+MF + D3D11 swapchain in a child HWND (`HwndHost`) the brief describes.
+
+## Diagnostics: PowerShell/netsh over COM
+
+Network-profile read/write uses the `NetConnectionProfile` PowerShell cmdlets and
+firewall rules use `netsh advfirewall`, rather than `INetworkListManager` /
+`INetFwPolicy2` COM. Reason: far less interop surface, no CLSID marshalling, and
+these are stable built-in commands. Cost: a short-lived child process per action
+(acceptable for diagnostics). Elevation is detected up front and the not-elevated
+path gives a clear message instead of failing silently.
+
+## Firewall rules
+
+First run (and an on-demand button) create inbound rules for UDP 5353 (mDNS) and
+TCP+UDP on both AirPlay ports, scoped to `private,domain` profiles. Not elevated
+→ a plain-English message telling the user exactly which ports to allow. The app
+runs `asInvoker` (no forced UAC on launch), per the brief's "clear message if it
+lacks the privileges" wording.
+
+## Single-file publish
+
+`PublishSingleFile`, `SelfContained`, `IncludeNativeLibrariesForSelfExtract`,
+`win-x64`, all in the csproj so `dotnet publish -c Release` alone produces one
+`LibrePlay.exe` (~167 MB; includes the .NET runtime, WPF, the Windows SDK
+projections and Vortice natives). Not Native AOT (AOT + COM/WinRT interop is
+trouble, per the brief). Verified: the published single file runs `--selftest`
+to a full PASS, so native self-extract works.
