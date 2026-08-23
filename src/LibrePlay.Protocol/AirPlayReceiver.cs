@@ -152,6 +152,9 @@ namespace AirPlay
         {
             try
             {
+                // Send mDNS "goodbye" (TTL=0) records so clients drop our name immediately
+                // instead of holding it in cache until the TTL lapses.
+                try { _sd?.Unadvertise(); } catch { }
                 _sd?.Dispose();
                 _mdns?.Stop();
                 _mdns?.Dispose();

@@ -40,7 +40,9 @@ namespace LibrePlay.App
                 Instance = string.IsNullOrWhiteSpace(_settings.DeviceName) ? "LibrePlay" : _settings.DeviceName,
                 AirTunesPort = 5000,
                 AirPlayPort = 7000,
-                DeviceMacAddress = "11:22:33:44:55:66",
+                // Distinct from the placeholder used by the self-tests (11:22:33:44:55:66) so
+                // iOS never merges the app's device identity with a stale test advertisement.
+                DeviceMacAddress = "A2:1B:9E:44:55:66",
             };
 
             _controller = new AppController(Dispatcher, config);
