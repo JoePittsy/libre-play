@@ -1,7 +1,7 @@
 <Window x:Class="LibrePlay.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="LibrePlay" Width="430" Height="768" MinWidth="390" MinHeight="560"
+        Title="LibrePlay" Width="430" Height="862" MinWidth="390" MinHeight="560"
         Background="{StaticResource Bg}" WindowStartupLocation="Manual"
         WindowStyle="None" ResizeMode="CanResize"
         FontFamily="{StaticResource UiFontText}"
@@ -64,6 +64,21 @@
                         <Button x:Name="BtnOpenViewer" Style="{StaticResource AccentButton}" Content="Show screen"
                                 Margin="0,14,0,0" Visibility="Collapsed" Click="OnOpenViewer"
                                 HorizontalAlignment="Center" Padding="18,7"/>
+
+                        <!-- PIN prompt (shown while iOS is pairing) -->
+                        <Border x:Name="PinCard" Margin="0,16,0,0" Padding="18,12" CornerRadius="10"
+                                Background="#201E2E" BorderBrush="{StaticResource AccentDim}" BorderThickness="1"
+                                Visibility="Collapsed" HorizontalAlignment="Center">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="ENTER THIS PIN ON YOUR IPHONE" Style="{StaticResource Secondary}"
+                                           HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="10"/>
+                                <TextBlock x:Name="TxtPin" Text="0000" FontFamily="{StaticResource UiFont}"
+                                           FontSize="40" FontWeight="Bold" Foreground="{StaticResource TextPrimary}"
+                                           HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                <TextBlock x:Name="TxtPin2" Style="{StaticResource Secondary}" HorizontalAlignment="Center"
+                                           Foreground="{StaticResource TextTertiary}" Text="Waiting for the iPhone to accept…" FontSize="11"/>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
 
@@ -91,6 +106,28 @@
                             <TextBlock Text="Network" Style="{StaticResource Body}" VerticalAlignment="Center" Margin="4,0,0,0"/>
                             <ComboBox x:Name="CmbAdapter" Grid.Column="1" Style="{StaticResource ModernCombo}"
                                       SelectionChanged="OnAdapterChanged"/>
+                        </Grid>
+                        <Grid Margin="0,10,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="90"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Resolution" Style="{StaticResource Body}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                            <ComboBox x:Name="CmbResolution" Grid.Column="1" Style="{StaticResource ModernCombo}"
+                                      SelectionChanged="OnResolutionChanged"/>
+                        </Grid>
+                        <Grid Margin="0,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="4,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Require a PIN to pair" Style="{StaticResource Body}"/>
+                                <TextBlock Style="{StaticResource Secondary}" Foreground="{StaticResource TextTertiary}"
+                                           Text="iPhone must enter a code shown here (experimental)"/>
+                            </StackPanel>
+                            <CheckBox x:Name="TglPin" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
+                                      Click="OnTogglePin"/>
                         </Grid>
                     </StackPanel>
                 </Border>

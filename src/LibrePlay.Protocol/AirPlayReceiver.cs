@@ -62,6 +62,30 @@ namespace AirPlay
         {
             if (!string.IsNullOrWhiteSpace(name)) _instance = name.Trim();
         }
+
+        /// <summary>Change the advertised display size (/info). iOS re-reads /info on the next
+        /// connect, so this takes effect on the next mirroring session.</summary>
+        public void SetDisplaySize(int width, int height)
+        {
+            if (width < 320 || height < 320) return;
+            _airTunesListener.DisplayWidth = width;
+            _airTunesListener.DisplayHeight = height;
+        }
+
+        /// <summary>Require a PIN to pair (legacy SRP). Changes the advertised flags, so callers
+        /// set it before StartMdnsAsync (or restart mDNS after changing it). DEVICE-UNVERIFIED.</summary>
+        public bool PinRequired
+        {
+            get => _airTunesListener.PinRequired;
+            set => _airTunesListener.PinRequired = value;
+        }
+
+        /// <summary>Fires with the 4-digit PIN to display when iOS begins a PIN pairing.</summary>
+        public event Action<string> PinGenerated
+        {
+            add => _airTunesListener.PinGenerated += value;
+            remove => _airTunesListener.PinGenerated -= value;
+        }
         public ushort AirPlayPort => _airPlayPort;
         public ushort AirTunesPort => _airTunesPort;
 
@@ -75,7 +99,11 @@ namespace AirPlay
             _deviceId = string.IsNullOrWhiteSpace(config.DeviceMacAddress) ? "11:22:33:44:55:66" : config.DeviceMacAddress;
             _instance = config.Instance ?? throw new ArgumentNullException(nameof(config.Instance));
 
-            _airTunesListener = new AirTunesListener(this, _airTunesPort, _airPlayPort);
+            _airTunesListener = new AirTunesListener(this, _airTunesPort, _airPlayPort)
+            {
+                DisplayWidth = config.DisplayWidth,
+                DisplayHeight = config.DisplayHeight,
+            };
         }
 
         public async Task StartListeners(CancellationToken cancellationToken)
@@ -129,6 +157,9 @@ namespace AirPlay
             airTunes.AddProperty("ss", "16");
             airTunes.AddProperty("da", "true");
             airTunes.AddProperty("sv", "false");
+            // Legacy PIN pairing: pw=true tells iOS a password/PIN is required, so it drives the
+            // /pair-pin-start + /pair-setup-pin flow instead of transient pairing. Opt-in.
+            if (_airTunesListener.PinRequired) airTunes.AddProperty("pw", "true");
             airTunes.AddProperty("ft", "0x5A7FFFF7,0x1E");
             airTunes.AddProperty("am", "AppleTV5,3");
             airTunes.AddProperty("pk", "29fbb183a58b466e05b9ab667b3c429d18a6b785637333d3f0f3a34baa89f45e");
@@ -145,13 +176,14 @@ namespace AirPlay
             {
                 ["deviceid"] = _deviceId,
                 ["features"] = "0x5A7FFFF7,0x1E",
-                ["flags"] = "0x4",
+                ["flags"] = _airTunesListener.PinRequired ? "0x88" : "0x4",  // +PIN/password bit
                 ["model"] = "AppleTV5,3",
                 ["pk"] = "29fbb183a58b466e05b9ab667b3c429d18a6b785637333d3f0f3a34baa89f45e",
                 ["pi"] = "aa072a95-0318-4ec3-b042-4992495877d3",
                 ["srcvers"] = "220.68",
                 ["vv"] = "2",
             };
+            if (_airTunesListener.PinRequired) txt["pw"] = "true";
             foreach (var kv in txt)
             {
                 airPlay.AddProperty(kv.Key, kv.Value);

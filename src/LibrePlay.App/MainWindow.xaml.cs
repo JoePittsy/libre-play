@@ -53,6 +53,7 @@ namespace LibrePlay.App
 
             CmbAdapter.ItemsSource = DiagnosticsService.GetAdapterChoices();
             SelectSavedAdapter();
+            PopulateResolutions();
 
             TxtVersion.Text = "LibrePlay " +
                 (System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0");
@@ -62,12 +63,17 @@ namespace LibrePlay.App
                 Instance = TxtName.Text,
                 AirTunesPort = 5000,
                 AirPlayPort = 7000,
+                DisplayWidth = _settings.DisplayWidth,
+                DisplayHeight = _settings.DisplayHeight,
                 // Distinct from the placeholder used by the self-tests (11:22:33:44:55:66) so
                 // iOS never merges the app's device identity with a stale test advertisement.
                 DeviceMacAddress = "A2:1B:9E:44:55:66",
             };
 
             _controller = new AppController(Dispatcher, config);
+            _controller.Receiver.PinRequired = _settings.RequirePin;
+            TglPin.IsChecked = _settings.RequirePin;
+            _controller.Receiver.PinGenerated += pin => Dispatcher.BeginInvoke(() => ShowPin(pin));
             _viewer = new ViewerWindow(_settings);
             _viewer.RotateRequested += OnViewerRotate;
             _viewer.ApplyRotation(_settings.RotationDegrees);
@@ -80,6 +86,7 @@ namespace LibrePlay.App
                 RefreshPipelineRows();    // cheap; full RefreshChecks shells out and would hitch here
                 if (state == ConnectionState.Connected)
                 {
+                    HidePin();   // pairing done
                     if (!_viewer.IsVisible) _viewer.Show();
                     _viewer.Activate();
                 }
@@ -110,6 +117,8 @@ namespace LibrePlay.App
             RefreshChecks();
             FirstRunFirewall(config);
             MaybeStartDemo();
+            var demoPin = Environment.GetEnvironmentVariable("LIBREPLAY_DEMO_PIN");
+            if (!string.IsNullOrEmpty(demoPin)) ShowPin(demoPin);   // screenshot/demo only
         }
 
         // ---- hero -------------------------------------------------------------------------
@@ -368,6 +377,65 @@ namespace LibrePlay.App
             try { await _controller.RestartMdnsAsync(choice?.Address); TxtStatus.Text = "Re-advertising on the selected network…"; }
             catch (Exception ex) { TxtStatus.Text = "mDNS restart failed: " + ex.Message; }
         }
+
+        private sealed record ResOption(string Label, int W, int H) { public override string ToString() => Label; }
+
+        private void PopulateResolutions()
+        {
+            var opts = new[]
+            {
+                new ResOption("1080p — 1920 × 1080", 1920, 1080),
+                new ResOption("720p — 1280 × 720", 1280, 720),
+                new ResOption("1440p — 2560 × 1440", 2560, 1440),
+                new ResOption("4K — 3840 × 2160", 3840, 2160),
+                new ResOption("Portrait 1080 — 1080 × 1920", 1080, 1920),
+            };
+            CmbResolution.ItemsSource = opts;
+            CmbResolution.SelectedItem =
+                opts.FirstOrDefault(o => o.W == _settings.DisplayWidth && o.H == _settings.DisplayHeight) ?? opts[0];
+        }
+
+        private void OnResolutionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_controller == null || CmbResolution.SelectedItem is not ResOption r) return;
+            _settings.DisplayWidth = r.W;
+            _settings.DisplayHeight = r.H;
+            _settings.Save();
+            _controller.Receiver.SetDisplaySize(r.W, r.H);
+            // /info is read by iOS on connect, so this applies to the NEXT mirroring session.
+            TxtStatus.Text = _controller.State == ConnectionState.Connected
+                ? $"Resolution set to {r.W}×{r.H} — reconnect the iPhone to apply."
+                : $"Advertising {r.W}×{r.H}.";
+        }
+
+        private async void OnTogglePin(object sender, RoutedEventArgs e)
+        {
+            if (_controller == null) return;
+            bool on = TglPin.IsChecked == true;
+            _settings.RequirePin = on;
+            _settings.Save();
+            _controller.Receiver.PinRequired = on;
+            if (!on) HidePin();
+            try
+            {
+                // The pw/flags advertising changes, so re-advertise for iOS to pick it up.
+                await _controller.RestartMdnsAsync(SelectedAdapterAddress());
+                TxtStatus.Text = on
+                    ? "PIN pairing on — your iPhone will ask for a code (experimental)."
+                    : "PIN pairing off.";
+            }
+            catch (Exception ex) { TxtStatus.Text = "Couldn't re-advertise: " + ex.Message; }
+        }
+
+        private void ShowPin(string pin)
+        {
+            TxtPin.Text = pin;
+            TxtPin2.Text = "Waiting for the iPhone to accept…";
+            PinCard.Visibility = Visibility.Visible;
+            Activate();   // bring the hub forward so the user sees the PIN
+        }
+
+        private void HidePin() => PinCard.Visibility = Visibility.Collapsed;
 
         private IPAddress SelectedAdapterAddress() => (CmbAdapter.SelectedItem as AdapterChoice)?.Address;
 

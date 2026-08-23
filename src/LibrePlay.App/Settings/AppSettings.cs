@@ -19,6 +19,9 @@ namespace LibrePlay.App.Settings
         public int RotationDegrees { get; set; } = 0; // 0/90/180/270
         public double ViewerLeft { get; set; } = double.NaN;   // standalone screen window
         public double ViewerTop { get; set; } = double.NaN;
+        public int DisplayWidth { get; set; } = 1920;          // advertised resolution
+        public int DisplayHeight { get; set; } = 1080;
+        public bool RequirePin { get; set; } = false;          // legacy SRP PIN pairing (opt-in)
 
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LibrePlay");

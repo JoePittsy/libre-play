@@ -80,6 +80,12 @@ What you should see, in order:
 - Open **Netflix / Disney+ / Apple TV** and play protected content → you'll get a
   **black screen**, and the panel shows a red note explaining this is expected
   (FairPlay DRM), not a bug.
+- **Resolution** (RECEIVER → Resolution): pick a size, reconnect the iPhone, and check the
+  advertised resolution changes (iOS may still scale to its own aspect).
+- **Require a PIN to pair** (RECEIVER toggle, experimental): turn it on, reconnect from the
+  iPhone; it should now ask for a code, and the Hub shows a 4-digit PIN to type. If iOS refuses
+  to pair, turn the toggle back off (normal mirroring is unaffected) and send the console log —
+  the SRP crypto is verified in tests but iOS acceptance is device-unverified.
 - Lock the phone / stop mirroring → the window returns to "Waiting…", and
   starting mirroring again should reconnect automatically.
 

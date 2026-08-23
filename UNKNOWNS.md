@@ -5,6 +5,27 @@ is no ffmpeg or H.264 encoder on the machine. Everything below is therefore
 either unverified or verified only indirectly. Ranked by how likely each is to
 be the thing that breaks on first contact with real hardware.
 
+## Legacy PIN pairing (SRP) — built + crypto-verified, iOS acceptance UNVERIFIED — HIGH RISK
+Opt-in "Require a PIN to pair" (Hub → RECEIVER). When on, the receiver advertises pw=true /
+flags PIN bit and implements the legacy AirPlay SRP6a flow (/pair-pin-start, /pair-setup-pin):
+SHA-1 SRP6a over the RFC 5054 2048-bit group, Apple's K = H(S|0)|H(S|1), M1/M2 proofs, then an
+AES-GCM (16-byte IV, via BouncyCastle — the BCL AesGcm rejects non-12-byte nonces) Ed25519 key
+exchange. Verified: RFC 5054 Appendix-B known-answer for x, a full synthetic-client round-trip
+(B/A/S/K/M1/M2 + GCM epk), and wrong-PIN rejection (LegacySrpPairingTests). NOT verified: that a
+real iPhone drives pw=true → this exact flow and accepts our bytes. Modern iOS may use HomeKit
+pairing (HKP/SRP variant) instead; the exact GCM IV-increment timing and M1 field order are from
+community docs, not a capture. It is strictly opt-in and never touches the proven transient path,
+so if iOS rejects it, turning the toggle off restores normal mirroring. Capture the console log
+from tap → PIN prompt → failure to diagnose.
+
+## Advertised resolution — implemented, iOS adaptation is device-dependent
+Hub → RECEIVER → Resolution sets widthPixels/heightPixels (and rotation) in /info. This is the
+size we advertise; iOS mirrors toward it but may still scale to the device's own aspect, and the
+exact pixel dimensions iOS chooses for mirroring are not fully receiver-controlled. Verified: the
+value reaches /info and changes the advertised display; NOT verified: how strictly a real iPhone
+honours each option. The inherited AirServer EDID blob was removed (it described their 1080p panel
+and would contradict a configurable size); if a device needs an EDID, that's a known follow-up.
+
 ## 1. Apple wire-format fidelity of pairing / fp-setup / SETUP  — HIGHEST RISK
 The synthetic sender is written against **this receiver's own contract**, not a
 captured iOS trace. So the crypto and state machine are proven internally

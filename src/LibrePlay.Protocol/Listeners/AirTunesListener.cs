@@ -21,6 +21,22 @@ namespace AirPlay.Listeners
         private readonly IRtspReceiver _receiver;
         private readonly ushort _airTunesPort;
         private readonly ushort _airPlayPort;
+
+        /// <summary>Advertised display size (in /info). Mutable so the host can change the offered
+        /// resolution live; iOS re-reads /info on the next connect.</summary>
+        public volatile int DisplayWidth = 1920;
+        public volatile int DisplayHeight = 1080;
+
+        /// <summary>When true, drive the legacy SRP PIN pairing flow (/pair-pin-start,
+        /// /pair-setup-pin). Opt-in: with it off, the proven transient-pairing path is untouched.
+        /// DEVICE-UNVERIFIED — the SRP crypto is self-tested but Apple-wire acceptance is not.</summary>
+        public volatile bool PinRequired;
+
+        /// <summary>Raised with the 4-digit PIN the host must display when iOS asks to pair.</summary>
+        public event Action<string> PinGenerated;
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LegacySrpPairing> _pinPairings
+            = new System.Collections.Concurrent.ConcurrentDictionary<string, LegacySrpPairing>();
         private readonly byte[] _publicKey;
         private readonly byte[] _expandedPrivateKey;
         private readonly byte[] _fpHeader = new byte[] { 0x46, 0x50, 0x4c, 0x59, 0x03, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14 };
@@ -85,6 +101,96 @@ namespace AirPlay.Listeners
             await Task.Delay(50).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// The 3-step legacy SRP PIN exchange on /pair-setup-pin. Each step is one POST on the same
+        /// RTSP connection, distinguished by which plist keys are present:
+        ///   {method,user}        -> reply {pk:B, salt}
+        ///   {pk:A, proof:M1}     -> verify M1, reply {proof:M2}
+        ///   {epk, authTag}       -> AES-GCM-decrypt the client's Ed25519 key, reply our {epk,authTag}
+        /// DEVICE-UNVERIFIED: the crypto round-trips in tests, but no real iPhone has driven this.
+        /// </summary>
+        private async Task HandlePairSetupPinAsync(Request request, Response response, string sessionId, Session session)
+        {
+            if (!_pinPairings.TryGetValue(sessionId, out var srp))
+            {
+                // No pin-start seen for this session — can't proceed without a displayed PIN.
+                response.StatusCode = StatusCode.BADREQUEST;
+                ProtocolDiag.Log($"pair-setup-pin without a prior pair-pin-start (session {sessionId})");
+                return;
+            }
+
+            var reader = new BinaryPlistReader();
+            System.Collections.IDictionary plist;
+            using (var mem = new MemoryStream(request.Body)) plist = reader.ReadObject(mem);
+
+            byte[] Reply(Dictionary<string, object> d)
+            {
+                using var outp = new MemoryStream();
+                new BinaryPlistWriter().WriteObject(outp, d, false);
+                return outp.ToArray();
+            }
+            async Task WritePlist(Dictionary<string, object> d)
+            {
+                var bytes = Reply(d);
+                response.Headers.Add("Content-Type", "application/x-apple-binary-plist");
+                await response.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+            }
+
+            // Step 1: {method, user} -> {pk:B, salt}
+            if (plist.Contains("method") && !plist.Contains("pk"))
+            {
+                byte[] B = srp.GenerateB();
+                ProtocolDiag.Log($"pair-setup-pin step1: sent B+salt (session {sessionId})");
+                await WritePlist(new Dictionary<string, object> { { "pk", B }, { "salt", srp.Salt } });
+                return;
+            }
+
+            // Step 2: {pk:A, proof:M1} -> {proof:M2}
+            if (plist.Contains("pk") && plist.Contains("proof"))
+            {
+                var A = (byte[])plist["pk"];
+                var m1 = (byte[])plist["proof"];
+                if (srp.VerifyClientProof(A, m1, out byte[] m2))
+                {
+                    ProtocolDiag.Log($"pair-setup-pin step2: PIN verified (session {sessionId})");
+                    await WritePlist(new Dictionary<string, object> { { "proof", m2 } });
+                }
+                else
+                {
+                    // Wrong PIN. 470 is AirPlay's "authentication failed".
+                    response.StatusCode = StatusCode.UNAUTHORIZED;
+                    _pinPairings.TryRemove(sessionId, out _);
+                    ProtocolDiag.Log($"pair-setup-pin step2: WRONG PIN, rejected (session {sessionId})");
+                }
+                return;
+            }
+
+            // Step 3: {epk, authTag} -> {epk, authTag}
+            if (plist.Contains("epk") && plist.Contains("authTag"))
+            {
+                srp.DeriveGcmKeys(out byte[] key, out byte[] iv);
+                try
+                {
+                    var clientEd = LegacySrpPairing.GcmDecrypt(key, iv, (byte[])plist["epk"], (byte[])plist["authTag"]);
+                    session.EdTheirs = clientEd;   // client's long-term Ed25519 public key
+                    var (cipher, tag) = LegacySrpPairing.GcmEncrypt(key, LegacySrpPairing.IncrementIv(iv), _publicKey);
+                    session.PairVerified = true;   // PIN proved the peer; pair-verify still runs per session
+                    ProtocolDiag.Log($"pair-setup-pin step3: keys exchanged, pairing complete (session {sessionId})");
+                    await WritePlist(new Dictionary<string, object> { { "epk", cipher }, { "authTag", tag } });
+                }
+                catch (Exception ex)
+                {
+                    response.StatusCode = StatusCode.UNAUTHORIZED;
+                    ProtocolDiag.Log($"pair-setup-pin step3 failed (session {sessionId}): {ex.Message}");
+                }
+                _pinPairings.TryRemove(sessionId, out _);
+                return;
+            }
+
+            response.StatusCode = StatusCode.BADREQUEST;
+            ProtocolDiag.Log($"pair-setup-pin: unrecognised plist keys (session {sessionId})");
+        }
+
         public override async Task OnDataReceivedAsync(Request request, Response response, CancellationToken cancellationToken)
         {
             // Get session by active-remote header value
@@ -107,12 +213,13 @@ namespace AirPlay.Listeners
                         { "primaryInputDevice", 1 },
                         { "rotation", true },
                         { "widthPhysical", 0 },
-                        { "edid", "AP///////wAGEBOuhXxiyAoaAQS1PCJ4IA8FrlJDsCYOT1QAAAABAQEBAQEBAQEBAQEBAQEBAAAAEAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAA/ABpTWFjCiAgICAgICAgAAAAAAAAAAAAAAAAAAAAAAAAAqBwE3kDAAMAFIBuAYT/E58AL4AfAD8LUQACAAQAf4EY+hAAAQEAEnYx/Hj7/wIQiGLT+vj4/v//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADHkHATeQMAAwFQU+wABP8PnwAvAB8A/whBAAIABABM0AAE/w6fAC8AHwBvCD0AAgAEAMyRAAR/DJ8ALwAfAAcHMwACAAQAVV4ABP8JnwAvAB8AnwUoAAIABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB+Q" },
-                        { "widthPixels", 1920.0 },
+                        // EDID dropped: inherited AirServer blob described their fixed-1080p panel
+                        // and would contradict a configurable widthPixels/heightPixels.
+                        { "widthPixels", (double)DisplayWidth },
                         { "uuid", "061013ae-7b0f-4305-984b-974f677a150b" },
                         { "heightPhysical", 0 },
                         { "features", 30 },
-                        { "heightPixels", 1080.0 },
+                        { "heightPixels", (double)DisplayHeight },
                         { "overscanned", false }
                     }
                 });
@@ -175,7 +282,20 @@ namespace AirPlay.Listeners
                 response.Headers.Add("Content-Type", "application/x-apple-binary-plist");
                 await response.WriteAsync(output, 0, output.Length).ConfigureAwait(false);
             }
-            if (request.Type == RequestType.POST && "/pair-setup".Equals(request.Path, StringComparison.OrdinalIgnoreCase))
+            if (request.Type == RequestType.POST && "/pair-pin-start".Equals(request.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                // iOS asks us to display a PIN. Generate one, remember the SRP session, and show it.
+                var pin = System.Security.Cryptography.RandomNumberGenerator.GetInt32(0, 10000).ToString("D4");
+                _pinPairings[sessionId] = new LegacySrpPairing(pin);
+                ProtocolDiag.Log($"pair-pin-start: displaying PIN for session {sessionId}");
+                try { PinGenerated?.Invoke(pin); } catch { }
+                // 200 OK, no body — the SRP exchange follows on /pair-setup-pin.
+            }
+            else if (request.Type == RequestType.POST && "/pair-setup-pin".Equals(request.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                await HandlePairSetupPinAsync(request, response, sessionId, session).ConfigureAwait(false);
+            }
+            else if (request.Type == RequestType.POST && "/pair-setup".Equals(request.Path, StringComparison.OrdinalIgnoreCase))
             {
                 // Return our 32 bytes public key
                 response.Headers.Add("Content-Type", "application/octet-stream");

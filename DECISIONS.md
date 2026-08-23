@@ -189,3 +189,22 @@ lacks the privileges" wording.
 projections and Vortice natives). Not Native AOT (AOT + COM/WinRT interop is
 trouble, per the brief). Verified: the published single file runs `--selftest`
 to a full PASS, so native self-extract works.
+
+## Legacy PIN pairing (opt-in) + advertised resolution
+
+Two spec features added on request.
+
+**PIN pairing** — the native iOS PIN flow (the user chose this over a PC-side approval
+gate). Implemented as the legacy AirPlay SRP6a device-verification: `/pair-pin-start`
+displays a PIN in the Hub, `/pair-setup-pin` runs SHA-1 SRP6a over the RFC 5054 2048-bit
+group with Apple's K/M1/M2 formulas, then an AES-GCM Ed25519 key exchange (BouncyCastle
+GCM — the BCL `AesGcm` rejects Apple's 16-byte IV). Strictly opt-in: only when the Hub
+toggle is on do we advertise pw=true / the PIN flag and route pairing through SRP, so the
+proven transient path is untouched when off. The crypto is verified (RFC 5054 KAT for x,
+full synthetic round-trip, wrong-PIN rejection); iOS-wire acceptance is device-unverified
+and flagged HIGH RISK in UNKNOWNS — the honest reason it's labelled "experimental" in the UI.
+
+**Resolution** — the `/info` `displays` widthPixels/heightPixels are now configurable
+(Hub → RECEIVER → Resolution) instead of hardcoded 1080p, so we advertise what we support
+and iOS mirrors toward it. Dropped the inherited AirServer EDID blob (it described their
+panel and would contradict a configurable size). iOS may still scale to its own aspect.
