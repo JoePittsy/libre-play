@@ -69,13 +69,18 @@ namespace LibrePlay.App
                     System.Threading.Interlocked.Increment(ref _pcmPackets);
                     System.Threading.Interlocked.Add(ref _pcmBytes, len);
                     _audio.EnqueuePcm16(pcm, len);
-                });
+                },
+                onAudioReset: () => _audio.Reset());
             _receiver.StartVideoRequested += (url, pos) => _dispatcher.BeginInvoke(() =>
             {
                 Log.Info($"AirPlay-video requested: {url}");
                 _pipelineStarted = false;
                 Video.Reset();               // stop the mirroring decoder; video takes the screen
-                _audio.Reset();              // clear any stale mirroring PCM before URL audio starts
+                // Buffered media wants depth + continuity, not the mirroring live-edge trim
+                // (which was discarding the reader's audio bursts). Switch clears stale PCM.
+                _audio.SetStrategy(Audio.AudioStrategy.Buffered);
+                _audio.Hold = false;         // a fresh /play always starts audible
+                _audio.Reset();              // and with no stale PCM from a previous URL
                 _videoMode = true;
                 _videoPlayer.Start(url, pos);
                 SetState(ConnectionState.Connected);
@@ -84,10 +89,17 @@ namespace LibrePlay.App
             {
                 Log.Info("AirPlay-video stop");
                 _videoPlayer.Stop();
+                _audio.SetStrategy(Audio.AudioStrategy.LiveEdge);
                 _videoMode = false;
                 SetState(ConnectionState.Idle);
             });
-            _receiver.SetRateRequested += r => _videoPlayer.SetRate(r);
+            _receiver.SetRateRequested += r =>
+            {
+                _videoPlayer.SetRate(r);
+                // Pause holds the buffered audio in place (silence without consuming the ring)
+                // so pause/resume stays in sync instead of audio draining on ahead.
+                if (_videoMode) _audio.Hold = r <= 0.001;
+            };
             _receiver.ScrubRequested += p => _videoPlayer.Scrub(p);
             _receiver.PlaybackInfoProvider = () => _videoMode ? _videoPlayer.GetInfo() : default;
 
@@ -153,6 +165,7 @@ namespace LibrePlay.App
                 // Mirroring resumed while an AirPlay-video was playing — hand the screen back.
                 _videoMode = false;
                 try { _videoPlayer.Stop(); } catch { }
+                try { _audio.SetStrategy(Audio.AudioStrategy.LiveEdge); } catch { }
             }
             if (!_pipelineStarted)
             {
@@ -223,7 +236,8 @@ namespace LibrePlay.App
                         // Audio throughput: confirms PCM is actually flowing (not just that the
                         // listener started) and that the graph is consuming it. quanta rising with
                         // pcmPackets = healthy playback; err names a fill fault if audio is silent.
-                        Log.Info($"audio: available={_audio.Available} pcmPackets={System.Threading.Interlocked.Read(ref _pcmPackets)} " +
+                        Log.Info($"audio: available={_audio.Available} strategy={_audio.Strategy} hold={_audio.Hold} " +
+                                 $"pcmPackets={System.Threading.Interlocked.Read(ref _pcmPackets)} " +
                                  $"pcmKB={System.Threading.Interlocked.Read(ref _pcmBytes) / 1024} quantaServed={_audio.QuantaServed} " +
                                  $"buffered={_audio.BufferedMs:F0}ms lastErr={_audio.LastQuantumError ?? "none"}");
                         // RAOP jitter buffer: received vs delivered/skipped/waited exposes packet

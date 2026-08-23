@@ -8,10 +8,26 @@ using WinRT;
 
 namespace LibrePlay.App.Audio
 {
+    /// <summary>How incoming PCM is buffered before playback. Two genuinely different use cases:</summary>
+    public enum AudioStrategy
+    {
+        /// <summary>Real-time mirroring: minimal standing latency; when more than a small target
+        /// is queued, the OLDEST is dropped so playback hugs the live edge (video does the same
+        /// via present-latest). Loss-tolerant, latency-critical.</summary>
+        LiveEdge,
+
+        /// <summary>Buffered media (AirPlay-video /play): NOTHING is ever trimmed — depth is
+        /// desirable and continuity is king. If the ring is physically full the NEWEST samples
+        /// wait (the reader is paced by video and can't run far ahead). Latency-tolerant,
+        /// loss-critical.</summary>
+        Buffered,
+    }
+
     /// <summary>
-    /// Plays 16-bit stereo 44.1kHz PCM (decoded from the mirroring AAC-ELD stream) through a WinRT
-    /// AudioGraph — managed, no extra native dependency. Incoming PCM is buffered in a ring and
-    /// pulled by the graph's frame-input node each quantum, converting int16 → float.
+    /// Plays 16-bit stereo 44.1kHz PCM through a WinRT AudioGraph — managed, no extra native
+    /// dependency. Incoming PCM is buffered in a ring and pulled by the graph's frame-input node
+    /// each quantum, converting int16 → float. The buffering strategy is switchable per use case:
+    /// LiveEdge for mirroring, Buffered for URL playback (see <see cref="AudioStrategy"/>).
     /// </summary>
     public sealed class AudioPlayer : IDisposable
     {
@@ -24,7 +40,9 @@ namespace LibrePlay.App.Audio
         private AudioGraph _graph;
         private AudioFrameInputNode _input;
         private readonly object _lock = new object();
-        private float[] _ring = new float[SampleRate * Channels]; // ~1s capacity
+        // 4s capacity: LiveEdge only ever uses ~120ms of it, but Buffered (URL playback) wants
+        // real depth to ride out network jitter in the source stream.
+        private float[] _ring = new float[SampleRate * Channels * 4];
         private int _head, _tail, _count;
         public bool Available { get; private set; }
         public string InitError { get; private set; }
@@ -47,6 +65,24 @@ namespace LibrePlay.App.Audio
 
         /// <summary>Currently buffered audio, in milliseconds (diagnostics).</summary>
         public double BufferedMs { get { lock (_lock) return _count * 1000.0 / (SampleRate * Channels); } }
+
+        private volatile AudioStrategy _strategy = AudioStrategy.LiveEdge;
+        public AudioStrategy Strategy => _strategy;
+
+        /// <summary>Paused: quanta are filled with silence WITHOUT consuming the ring, so buffered
+        /// URL audio holds its position across pause/resume instead of draining away.</summary>
+        public volatile bool Hold;
+
+        /// <summary>Switch buffering strategy (mirroring ↔ URL playback). Clears any queued PCM so
+        /// stale audio from the previous mode never plays into the new one.</summary>
+        public void SetStrategy(AudioStrategy strategy)
+        {
+            if (_strategy == strategy) return;
+            _strategy = strategy;
+            Hold = false;      // a strategy change is always a fresh start — never begin muted
+            Reset();
+            Log.Info($"audio strategy -> {strategy}");
+        }
 
         public async Task<bool> InitializeAsync()
         {
@@ -94,20 +130,28 @@ namespace LibrePlay.App.Audio
         public void EnqueuePcm16(byte[] pcm, int length)
         {
             if (!Available || pcm == null || length < 4) return;
+            bool liveEdge = _strategy == AudioStrategy.LiveEdge;
             lock (_lock)
             {
                 for (int i = 0; i + 1 < length; i += 2)
                 {
+                    if (_count >= _ring.Length)
+                    {
+                        if (liveEdge) _head = (_head + 1) % _ring.Length; // full: overwrite oldest
+                        else break;                                       // Buffered: never lose queued audio
+                    }
                     short s = (short)(pcm[i] | (pcm[i + 1] << 8));
                     _ring[_tail] = s / 32768f;
                     _tail = (_tail + 1) % _ring.Length;
                     if (_count < _ring.Length) _count++;
-                    else _head = (_head + 1) % _ring.Length; // physically full: overwrite oldest
                 }
 
-                // Keep only the freshest _maxBufferedSamples so playback tracks the live edge.
-                // Without this the buffer settled ~1s deep and audio lagged video by ~1s.
-                if (_count > _maxBufferedSamples)
+                // LiveEdge (mirroring): keep only the freshest _maxBufferedSamples so playback
+                // tracks the live edge. Without this the buffer settled ~1s deep and audio lagged
+                // video by ~1s. Buffered (URL playback) must NEVER do this — the reader delivers
+                // audio in bursts ahead of the paced video, and trimming those bursts was exactly
+                // what made /play audio stutter and gap.
+                if (liveEdge && _count > _maxBufferedSamples)
                 {
                     _head = (_head + (_count - _maxBufferedSamples)) % _ring.Length;
                     _count = _maxBufferedSamples;
@@ -135,7 +179,11 @@ namespace LibrePlay.App.Audio
                 var byteAccess = reference.As<IMemoryBufferByteAccess>();
                 byteAccess.GetBuffer(out byte* bytes, out uint capacity);
                 float* dst = (float*)bytes;
-                lock (_lock)
+                if (Hold)
+                {
+                    for (int i = 0; i < floats; i++) dst[i] = 0f; // paused: silence, keep the ring
+                }
+                else lock (_lock)
                 {
                     for (int i = 0; i < floats; i++)
                     {

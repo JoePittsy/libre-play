@@ -52,10 +52,14 @@ namespace LibrePlay.App.Video
 
         public string Url { get; private set; }
 
-        public AirPlayVideoPlayer(Action<byte[], int, int> onFrame, Action<byte[], int> onAudio = null)
+        private readonly Action _onAudioReset;
+
+        public AirPlayVideoPlayer(Action<byte[], int, int> onFrame, Action<byte[], int> onAudio = null,
+            Action onAudioReset = null)
         {
             _onFrame = onFrame;
             _onAudio = onAudio;
+            _onAudioReset = onAudioReset;
         }
 
         public void Start(string url, double startPositionSeconds)
@@ -184,6 +188,9 @@ namespace LibrePlay.App.Video
                     {
                         try { _reader.SetCurrentPosition(seek); } catch { }
                         try { _reader.Flush(SourceReaderIndex.AllStreams); } catch { }
+                        // Buffered audio queued before the seek belongs to the old position —
+                        // without this flush, seconds of stale audio play after every scrub.
+                        try { _onAudioReset?.Invoke(); } catch { }
                         firstTs = -1; wall.Restart();
                     }
 
