@@ -42,6 +42,9 @@ namespace AirPlay.Listeners
         public override Task StopAsync()
         {
             _cancellationTokenSource.Cancel();
+            // Release the port. The original code only cancelled a token, leaving the TcpListener
+            // bound — so the next session could not rebind the same port (SocketException 10048).
+            try { _listener.Stop(); } catch { }
             return Task.CompletedTask;
         }
 
@@ -57,19 +60,42 @@ namespace AirPlay.Listeners
 
         private async Task AcceptClientsAsync(CancellationToken cancellationToken)
         {
-            _listener.Start();
-
-            while (!cancellationToken.IsCancellationRequested)
+            // Allow rebinding a port still in TIME_WAIT from a just-closed session, and make a
+            // bind failure a logged, graceful no-op instead of an unobserved exception that looks
+            // like a crash.
+            try
             {
-                var client = await _listener.AcceptTcpClientAsync().ConfigureAwait(false);
-                var task = HandleClientAsync(client, cancellationToken);
+                _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            }
+            catch { }
 
-                var remoteEndpoint = client.Client.RemoteEndPoint.ToString();
-                if (!_connections.TryAdd(remoteEndpoint, task))
+            try
+            {
+                _listener.Start();
+            }
+            catch (Exception ex)
+            {
+                ProtocolDiag.Log($"Listener on port {_port} could not start: {ex.Message}");
+                return;
+            }
+
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    client.Close();
+                    var client = await _listener.AcceptTcpClientAsync(cancellationToken).ConfigureAwait(false);
+                    var task = HandleClientAsync(client, cancellationToken);
+
+                    var remoteEndpoint = client.Client.RemoteEndPoint.ToString();
+                    if (!_connections.TryAdd(remoteEndpoint, task))
+                    {
+                        client.Close();
+                    }
                 }
             }
+            catch (OperationCanceledException) { /* stopped */ }
+            catch (ObjectDisposedException) { /* listener stopped */ }
+            catch (SocketException ex) { ProtocolDiag.Log($"Listener on port {_port} accept loop ended: {ex.Message}"); }
         }
 
         private async Task HandleClientAsync(TcpClient client, CancellationToken cancellationToken)

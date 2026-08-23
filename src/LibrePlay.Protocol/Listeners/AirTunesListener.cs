@@ -46,6 +46,26 @@ namespace AirPlay.Listeners
             _expandedPrivateKey = edSeed;
         }
 
+        private MirroringListener _activeMirroring;
+        private StreamingListener _activeStreaming;
+
+        /// <summary>Stop the data-port (AirPlay port) listeners from any prior session so the port frees up.</summary>
+        private async Task StopActiveDataListenersAsync()
+        {
+            if (_activeMirroring != null)
+            {
+                try { await _activeMirroring.StopAsync().ConfigureAwait(false); } catch { }
+                _activeMirroring = null;
+            }
+            if (_activeStreaming != null)
+            {
+                try { await _activeStreaming.StopAsync().ConfigureAwait(false); } catch { }
+                _activeStreaming = null;
+            }
+            // Give the OS a moment to release the socket before rebinding.
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+
         public override async Task OnDataReceivedAsync(Request request, Response response, CancellationToken cancellationToken)
         {
             // Get session by active-remote header value
@@ -373,19 +393,28 @@ namespace AirPlay.Listeners
 
                         if (session.FairPlayReady && session.MirroringSessionReady && session.MirroringListener == null)
                         {
+                            // Stop any prior data-port listener (from a previous session that ended
+                            // without a clean TEARDOWN, e.g. Netflix) so the AirPlay port is free to
+                            // rebind — otherwise the new listener fails with SocketException 10048.
+                            await StopActiveDataListenersAsync().ConfigureAwait(false);
+
                             // Start 'MirroringListener' (handle H264 data received from iOS/macOS
                             var mirroring = new MirroringListener(_receiver, session.SessionId, _airPlayPort);
                             await mirroring.StartAsync(cancellationToken).ConfigureAwait(false);
 
                             session.MirroringListener = mirroring;
+                            _activeMirroring = mirroring;
                         }
                         if (session.FairPlayReady && (!session.MirroringSession.HasValue || !session.MirroringSession.Value))
                         {
+                            await StopActiveDataListenersAsync().ConfigureAwait(false);
+
                             // Start 'StreamingListener' (handle streaming url)
                             var streaming = new StreamingListener(_receiver, session.SessionId, _expandedPrivateKey, _airPlayPort);
                             await streaming.StartAsync(cancellationToken).ConfigureAwait(false);
 
                             session.StreamingListener = streaming;
+                            _activeStreaming = streaming;
                         }
                     }
                 }
