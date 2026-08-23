@@ -139,9 +139,23 @@ namespace LibrePlay.App.Video
                 _stats.SetFairPlaySuspected(avg < 4.0 && f > 60);
             }
 
-            // The decode thread reuses its BGRA buffer, so copy into one of two ping-pong
-            // present buffers (never the one the UI thread may currently be reading), then
-            // coalesce presentation onto the UI thread.
+            PresentBgra(bgra, w, h, f);
+        }
+
+        /// <summary>Present an externally-produced BGRA frame (AirPlay-video player) through the
+        /// same coalesced WriteableBitmap path the decoder uses.</summary>
+        public void PresentExternalFrame(byte[] bgra, int w, int h)
+        {
+            if (bgra == null || w <= 0 || h <= 0 || bgra.Length < w * h * 4) return;
+            _stats.OnFrameArrived(w, h, bgra.Length);
+            _stats.OnFrameDecoded(0);
+            PresentBgra(bgra, w, h, ++_framesShown);
+        }
+
+        private void PresentBgra(byte[] bgra, int w, int h, long f)
+        {
+            // Copy into one of two ping-pong present buffers (never the one the UI thread may
+            // currently be reading), then coalesce presentation onto the UI thread.
             if (_pingPong == null || _pingPong[0].Length != bgra.Length)
                 _pingPong = new[] { new byte[bgra.Length], new byte[bgra.Length] };
             var copy = _pingPong[(int)(f & 1)];

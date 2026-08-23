@@ -62,6 +62,20 @@ namespace LibrePlay.App.SelfTest
             Console.WriteLine("  (GPU is an optimisation; the CPU converter is the verified fallback.)");
             Console.WriteLine();
 
+            // 4) AirPlay-video URL player self-test (write real MP4, play it back).
+            Console.WriteLine("Running AirPlay-video URL player self-test (encode MP4 -> play via SourceReader)...");
+            try
+            {
+                bool vp = Video.VideoPlayerSelfTest.Run(out var vsum);
+                Console.WriteLine($"  [{(vp ? "PASS" : "WARN")}] {vsum}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"  [WARN] video-player self-test threw: {ex.Message}");
+            }
+            Console.WriteLine("  (Non-DRM URLs only; FairPlay HLS like Netflix cannot be played.)");
+            Console.WriteLine();
+
             // GPU is optional (CPU fallback is proven), so it doesn't gate OVERALL.
             bool ok = report.Passed && decodeOk;
             Console.WriteLine("======================================================================");

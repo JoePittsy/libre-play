@@ -29,6 +29,13 @@ namespace AirPlay
         public event EventHandler<decimal> OnSetVolumeReceived;
         public event EventHandler<H264Data> OnH264DataReceived;
 
+        // AirPlay-video ("AirPlay just this video") relay to the host app.
+        public event Action<string, double> StartVideoRequested;
+        public event Action StopVideoRequested;
+        public event Action<double> SetRateRequested;
+        public event Action<double> ScrubRequested;
+        public Func<PlaybackInfo> PlaybackInfoProvider;
+
         public const string AirPlayType = "_airplay._tcp";
         public const string AirTunesType = "_raop._tcp";
 
@@ -63,6 +70,8 @@ namespace AirPlay
         public async Task StartListeners(CancellationToken cancellationToken)
         {
             await _airTunesListener.StartAsync(cancellationToken).ConfigureAwait(false);
+            // Persistent AirPlay-video control server on the AirPlay port (yields to mirroring).
+            await _airTunesListener.StartVideoControlListenerAsync(cancellationToken).ConfigureAwait(false);
         }
 
         public Task StartMdnsAsync()
@@ -210,5 +219,17 @@ namespace AirPlay
         {
             OnH264DataReceived?.Invoke(this, data);
         }
+
+        public void OnStartVideo(string contentLocation, double startPosition)
+            => StartVideoRequested?.Invoke(contentLocation, startPosition);
+
+        public void OnStopVideo() => StopVideoRequested?.Invoke();
+
+        public void OnSetPlaybackRate(double rate) => SetRateRequested?.Invoke(rate);
+
+        public void OnScrub(double positionSeconds) => ScrubRequested?.Invoke(positionSeconds);
+
+        public PlaybackInfo GetPlaybackInfo()
+            => PlaybackInfoProvider != null ? PlaybackInfoProvider() : default;
     }
 }

@@ -45,9 +45,34 @@ namespace LibrePlay.App
 
             _receiver.OnH264DataReceived += OnH264;
 
+            // AirPlay-video ("AirPlay just this video"): drive a MF URL player into the renderer.
+            _videoPlayer = new Video.AirPlayVideoPlayer((bgra, w, h) => Video.PresentExternalFrame(bgra, w, h));
+            _receiver.StartVideoRequested += (url, pos) => _dispatcher.BeginInvoke(() =>
+            {
+                Log.Info($"AirPlay-video requested: {url}");
+                _pipelineStarted = false;
+                Video.Reset();               // stop the mirroring decoder; video takes the screen
+                _videoMode = true;
+                _videoPlayer.Start(url, pos);
+                SetState(ConnectionState.Connected);
+            });
+            _receiver.StopVideoRequested += () => _dispatcher.BeginInvoke(() =>
+            {
+                Log.Info("AirPlay-video stop");
+                _videoPlayer.Stop();
+                _videoMode = false;
+                SetState(ConnectionState.Idle);
+            });
+            _receiver.SetRateRequested += r => _videoPlayer.SetRate(r);
+            _receiver.ScrubRequested += p => _videoPlayer.Scrub(p);
+            _receiver.PlaybackInfoProvider = () => _videoMode ? _videoPlayer.GetInfo() : default;
+
             _watchdog = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
             _watchdog.Tick += Watchdog_Tick;
         }
+
+        private readonly Video.AirPlayVideoPlayer _videoPlayer;
+        private volatile bool _videoMode;
 
         public bool VideoAvailable => Video.IsAvailable;
         public string VideoInitError => Video.InitError;
@@ -70,6 +95,12 @@ namespace LibrePlay.App
 
         private void OnH264(object sender, H264Data data)
         {
+            if (_videoMode)
+            {
+                // Mirroring resumed while an AirPlay-video was playing — hand the screen back.
+                _videoMode = false;
+                try { _videoPlayer.Stop(); } catch { }
+            }
             if (!_pipelineStarted)
             {
                 _pipelineStarted = true;
@@ -83,13 +114,15 @@ namespace LibrePlay.App
         {
             Stats.Tick();
             var snap = Stats.Snapshot();
-            // If we had a live session but frames stopped for >3s, reset to waiting.
+            // Video playback controls its own lifecycle (via /stop); don't reset under it.
+            if (_videoMode) return;
+            // If we had a live session but frames stopped for >5s, reset to waiting.
             if (State == ConnectionState.Connected && snap.MsSinceLastFrame > 5000)
             {
                 _pipelineStarted = false;
-                Video.Reset();     // keep decoder warm; iOS re-sends SPS/IDR on reconnect
+                Video.Reset();
                 SetState(ConnectionState.Idle);
-                Log.Info("sender idle > 3s, reset to waiting");
+                Log.Info("sender idle > 5s, reset to waiting");
             }
         }
 
@@ -105,6 +138,7 @@ namespace LibrePlay.App
             try { _watchdog.Stop(); } catch { }
             try { _cts.Cancel(); } catch { }
             try { _receiver.StopMdns(); } catch { }
+            try { _videoPlayer.Dispose(); } catch { }
             Video.Dispose();
             _cts.Dispose();
         }

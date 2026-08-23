@@ -21,6 +21,24 @@ SteeBono, while the actual pair-setup public key is derived from the fixed seed
 stricter iOS build could reject the receiver. Fix if needed: derive the TXT `pk`
 from the real Ed25519 public key.
 
+## AirPlay-video ("AirPlay just this video") — built; player verified, iOS/HLS not
+Added on request (beyond the original brief, which excluded HLS/video streaming).
+The URL player is verified headlessly (`--selftest` writes a real H.264 MP4 and
+plays it back through the actual `AirPlayVideoPlayer`: open URL → decode → present).
+Unverified without the device / network:
+  - Whether iOS actually drives our persistent control listener on the AirPlay
+    port with the /play, /rate, /scrub, /stop, /playback-info sequence we
+    implemented (the handshake is written to the known AirPlay-video protocol, not
+    a captured trace).
+  - **HLS (.m3u8):** MP4 playback is proven, but Windows Media Foundation's
+    SourceReader does not reliably open HLS playlists, and iOS often hands over
+    HLS. Progressive MP4 URLs (some Reddit/Safari content) will play; HLS may not.
+  - **DRM:** Netflix/Disney+/Apple TV hand over FairPlay-encrypted HLS — cannot be
+    played (no keys). This fails gracefully (logged, share not crashed).
+  - The mirror↔video port hand-off (stop mirroring listener → bind control
+    listener and vice-versa) works in the self-test but is timing-sensitive on
+    real hardware.
+
 ## RESOLVED — verified against a real iPhone
 Live screen mirroring works end to end on a real iPhone, including through an app
 launch + orientation change (Balatro): pairing, FairPlay, RTSP SETUP, continuous

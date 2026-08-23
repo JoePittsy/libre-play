@@ -48,8 +48,24 @@ namespace AirPlay.Listeners
 
         private MirroringListener _activeMirroring;
         private StreamingListener _activeStreaming;
+        private CancellationToken _listenerToken = CancellationToken.None;
 
-        /// <summary>Stop the data-port (AirPlay port) listeners from any prior session so the port frees up.</summary>
+        /// <summary>Start the persistent AirPlay-video control listener on the AirPlay port (when idle).</summary>
+        public async Task StartVideoControlListenerAsync(CancellationToken cancellationToken)
+        {
+            _listenerToken = cancellationToken;
+            if (_activeMirroring != null) return; // mirroring owns the port right now
+            try
+            {
+                var streaming = new StreamingListener(_receiver, _expandedPrivateKey, _airPlayPort);
+                await streaming.StartAsync(cancellationToken).ConfigureAwait(false);
+                _activeStreaming = streaming;
+                ProtocolDiag.Log($"AirPlay-video control listener started on port {_airPlayPort}");
+            }
+            catch (Exception ex) { ProtocolDiag.Log("video control listener start failed: " + ex.Message); }
+        }
+
+        /// <summary>Stop the data-port (AirPlay port) listeners so the port frees up for a new one.</summary>
         private async Task StopActiveDataListenersAsync()
         {
             if (_activeMirroring != null)
@@ -409,17 +425,8 @@ namespace AirPlay.Listeners
                             session.MirroringListener = mirroring;
                             _activeMirroring = mirroring;
                         }
-                        if (session.FairPlayReady && (!session.MirroringSession.HasValue || !session.MirroringSession.Value))
-                        {
-                            await StopActiveDataListenersAsync().ConfigureAwait(false);
-
-                            // Start 'StreamingListener' (handle streaming url)
-                            var streaming = new StreamingListener(_receiver, session.SessionId, _expandedPrivateKey, _airPlayPort);
-                            await streaming.StartAsync(cancellationToken).ConfigureAwait(false);
-
-                            session.StreamingListener = streaming;
-                            _activeStreaming = streaming;
-                        }
+                        // Non-mirroring sessions are handled by the persistent video-control
+                        // listener (started at receiver start), so nothing to start here.
                     }
                 }
             }
@@ -514,6 +521,11 @@ namespace AirPlay.Listeners
                         {
                             // Stop mirroring session
                             await session.MirroringListener.StopAsync();
+                            if (_activeMirroring == session.MirroringListener) _activeMirroring = null;
+                            // Free the port, then bring the AirPlay-video control listener back so
+                            // a subsequent "AirPlay just this video" can bind the AirPlay port.
+                            await Task.Delay(50).ConfigureAwait(false);
+                            await StartVideoControlListenerAsync(_listenerToken).ConfigureAwait(false);
                         }
                     }
                 }
