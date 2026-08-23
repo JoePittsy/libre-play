@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LibrePlay.Protocol/LibrePlay.Protocol.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LibrePlay.Tests/LibrePlay.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- RootNamespace stays 'AirPlay': the FairPlay OmgHax tables are loaded by the
+         manifest resource name "AirPlay.Resources.table_sN.bin". Keeping the lifted
+         SteeBono protocol code in its original AirPlay.* namespaces also minimises churn. -->
+    <RootNamespace>AirPlay</RootNamespace>
+    <AssemblyName>LibrePlay.Protocol</AssemblyName>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.5.1" />
+    <PackageReference Include="Makaretu.Dns.Multicast" Version="0.27.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\table_s1.bin" />
+    <EmbeddedResource Include="Resources\table_s2.bin" />
+    <EmbeddedResource Include="Resources\table_s3.bin" />
+    <EmbeddedResource Include="Resources\table_s4.bin" />
+    <EmbeddedResource Include="Resources\table_s5.bin" />
+    <EmbeddedResource Include="Resources\table_s6.bin" />
+    <EmbeddedResource Include="Resources\table_s7.bin" />
+    <EmbeddedResource Include="Resources\table_s8.bin" />
+    <EmbeddedResource Include="Resources\table_s9.bin" />
+    <EmbeddedResource Include="Resources\table_s10.bin" />
+  </ItemGroup>
+
+</Project>

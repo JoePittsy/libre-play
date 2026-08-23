@@ -1,0 +1,18 @@
+# Build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+publish/
+*.user
+
+# Reference clones (used only for study; not part of this MIT project)
+external/
+
+# Rider/VS
+.vs/
+.idea/
+
+# Logs / local state
+*.log
+logs/
