@@ -165,7 +165,7 @@ namespace LibrePlay.App
             var s = _controller.Stats.Snapshot();
             if (_controller.State == ConnectionState.Connected && s.Width > 0)
             {
-                string info = $"{s.Width}×{s.Height}   ·   {s.BitrateMbps:F1} Mbps   ·   {s.DecodeLatencyMs:F0} ms";
+                string info = $"{s.Width}×{s.Height}   ·   {s.Fps:F0} fps   ·   {s.BitrateMbps:F1} Mbps   ·   {s.DecodeLatencyMs:F0} ms";
                 TxtHeroSub.Text = info;
                 _viewer.UpdateInfo(info);
             }

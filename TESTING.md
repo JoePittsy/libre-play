@@ -35,11 +35,12 @@ is local (build/GPU/mDNS), not the iPhone.
 
 ## 2. Launch LibrePlay
 
-Double-click `LibrePlay.exe`. You should see:
-
-- A dark window titled **LibrePlay** with "Waiting for an iPhone…" in the middle.
-- Bottom-left status: `Advertising as "LibrePlay" — waiting for an iPhone.`
-- A **Diagnostics** panel on the right.
+Double-click `LibrePlay.exe`. You should see the **Hub** — a compact dark window
+with a pulsing beacon and "Ready to connect", a RECEIVER card (rename the
+advertised name, pick a network adapter) and a CHECKS list (network profile,
+VPN, firewall, decoder, audio) with green/amber/red status dots and one-click
+fix buttons. The mirrored screen itself opens in a separate borderless window
+when a phone connects.
 
 **First run** may pop a firewall message:
 - If you launched **as Administrator**, it creates the firewall rules and says so.
@@ -48,14 +49,14 @@ Double-click `LibrePlay.exe`. You should see:
   click **Allow**. For the smoothest first run, right-click ▸ **Run as
   administrator** once so the rules get created for you.
 
-### Check the diagnostics panel before you try the phone
-- **Network profile** must not say **Public**. If it does, there's a red
-  "⚠ blocks discovery" note and a **Set to Private** button — click it (needs
-  admin). Public profile is the #1 reason the phone can't see the PC.
-- **VPN / virtual adapters**: if it warns about a VPN/Tailscale/virtual adapter,
-  either pick your real Wi-Fi adapter from the **Network adapter** dropdown, or
-  turn the VPN off. A VPN adapter will happily swallow the advertisement.
-- **Network adapter**: if your PC has several NICs, choose the one on your Wi-Fi.
+### Check the CHECKS list before you try the phone
+- **Network profile** must be green. Red = a network is set to Public (the #1
+  reason the phone can't see the PC) — click **Set to Private** (needs admin).
+- **VPN & virtual adapters**: amber means a VPN/Tailscale/virtual adapter may
+  swallow the advertisement — pick your real Wi-Fi adapter in RECEIVER ›
+  Network, or turn the VPN off.
+- **Windows Firewall**: amber = no LibrePlay rules found; click **Allow
+  LibrePlay** (or accept Windows' own allow prompt).
 
 ## 3. Start mirroring from the iPhone
 
@@ -64,14 +65,13 @@ Double-click `LibrePlay.exe`. You should see:
 3. Within a few seconds **LibrePlay** should appear in the list. Tap it.
 
 What you should see, in order:
-- On the PC, status changes to **Connected — mirroring** and the "Waiting…"
-  overlay disappears.
-- Your iPhone screen appears in the window within ~1 second.
-- The Diagnostics panel's **Live stream** shows a resolution (e.g. 1920x1080 or
-  your device's), a bitrate in Mbps, a decode latency in ms, and a rising frame
-  count.
-- Resize the window, press **F11** for fullscreen (Esc/F11 to exit), toggle
-  **Always on top** — the video should track all of these.
+- The Hub's beacon turns green: **iPhone connected**, with a live
+  resolution / fps / Mbps / latency line.
+- A separate borderless **screen window** opens showing your iPhone within ~1
+  second, sized to the phone's aspect ratio.
+- Hover the screen window for its controls: rotate, keep-on-top, fullscreen
+  (also F11 / double-click), hide — and a live stats chip. Drag anywhere to
+  move; resize from any edge (aspect stays locked).
 
 ## 4. Things to try
 
@@ -128,7 +128,8 @@ Env vars: `LIBREPLAY_AUDIO_MS` (mirroring live-edge audio buffer, default 120),
 `LIBREPLAY_AUDIO_RESEND` (packets to wait for a lost-packet resend, default 16),
 `LIBREPLAY_MEMVALVE_MB` (memory-valve threshold, 0 disables, default 1024),
 `LIBREPLAY_VERBOSE=1` (per-frame protocol logging — ~10k lines/session, for
-diagnosis only).
+diagnosis only), `LIBREPLAY_DEMO=1` (feeds synthetic frames through the real
+connect/present path — UI work and screenshots without a phone).
 
 ## Failure modes and what to capture
 

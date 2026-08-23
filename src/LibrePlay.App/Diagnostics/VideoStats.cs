@@ -28,8 +28,12 @@ namespace LibrePlay.App.Diagnostics
         public void OnFrameDecoded(double latencyMs)
         {
             Interlocked.Increment(ref _framesDecoded);
+            Interlocked.Increment(ref _framesSinceTick);
             Volatile.Write(ref _lastDecodeLatencyMs, latencyMs);
         }
+
+        private long _framesSinceTick;
+        private double _fps;
 
         public void OnFrameDropped() => Interlocked.Increment(ref _framesDropped);
 
@@ -45,6 +49,8 @@ namespace LibrePlay.App.Diagnostics
             if (seconds <= 0) return;
             long bytes = Interlocked.Exchange(ref _bytesSinceTick, 0);
             Volatile.Write(ref _bitrateMbps, bytes * 8.0 / 1_000_000.0 / seconds);
+            long frames = Interlocked.Exchange(ref _framesSinceTick, 0);
+            Volatile.Write(ref _fps, frames / seconds);
             Volatile.Write(ref _lastBitrateTicks, now);
         }
 
@@ -60,6 +66,7 @@ namespace LibrePlay.App.Diagnostics
                 FramesDropped = Interlocked.Read(ref _framesDropped),
                 DecodeLatencyMs = Volatile.Read(ref _lastDecodeLatencyMs),
                 BitrateMbps = Volatile.Read(ref _bitrateMbps),
+                Fps = Volatile.Read(ref _fps),
                 FairPlayProtectedSuspected = _fairPlayProtectedSuspected,
                 MsSinceLastFrame = idleMs,
             };
@@ -70,6 +77,8 @@ namespace LibrePlay.App.Diagnostics
             Interlocked.Exchange(ref _framesDecoded, 0);
             Interlocked.Exchange(ref _framesDropped, 0);
             Interlocked.Exchange(ref _bytesSinceTick, 0);
+            Interlocked.Exchange(ref _framesSinceTick, 0);
+            Volatile.Write(ref _fps, 0);
             Volatile.Write(ref _width, 0);
             Volatile.Write(ref _height, 0);
             _fairPlayProtectedSuspected = false;
@@ -87,6 +96,7 @@ namespace LibrePlay.App.Diagnostics
         public long FramesDropped { get; set; }
         public double DecodeLatencyMs { get; set; }
         public double BitrateMbps { get; set; }
+        public double Fps { get; set; }
         public bool FairPlayProtectedSuspected { get; set; }
         public long MsSinceLastFrame { get; set; }
     }

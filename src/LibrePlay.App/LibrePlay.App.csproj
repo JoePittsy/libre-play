@@ -13,6 +13,7 @@
     <AssemblyName>LibrePlay</AssemblyName>
     <RootNamespace>LibrePlay.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
 
     <!-- Single-file, self-contained publish (brief-mandated). -->
     <SelfContained>true</SelfContained>
