@@ -20,6 +20,22 @@ namespace LibrePlay.App
             }
             Log.Init();
             AirPlay.ProtocolDiag.Sink = Log.Info;   // capture mirroring payload/decrypt diagnostics
+
+            // Process-wide crash capture: previously a crash left the log ending mid-stream with
+            // no cause. Log every unhandled exception (and keep the UI alive where we can).
+            AppDomain.CurrentDomain.UnhandledException += (s, ev) =>
+                Log.Err("FATAL AppDomain unhandled: " + (ev.ExceptionObject as Exception)?.ToString());
+            DispatcherUnhandledException += (s, ev) =>
+            {
+                Log.Err("Dispatcher unhandled (handled, continuing)", ev.Exception);
+                ev.Handled = true;
+            };
+            System.Threading.Tasks.TaskScheduler.UnobservedTaskException += (s, ev) =>
+            {
+                Log.Err("Unobserved task exception", ev.Exception);
+                ev.SetObserved();
+            };
+
             base.OnStartup(e);
         }
 

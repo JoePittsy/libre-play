@@ -299,31 +299,44 @@ namespace LibrePlay.App.Video
         private unsafe void ConvertNv12ToBgra(IntPtr nv12, int len)
         {
             int w = _width, h = _height, stride = _stride;
-            // The decoder may allocate height-aligned planes; the UV plane always starts at
-            // 2/3 of the (stride-aligned) buffer, which is robust to that alignment.
-            int uvOffset = (len / 3) * 2;
-            byte* yPlane = (byte*)nv12;
-            byte* uvPlane = yPlane + uvOffset;
+            if (w <= 0 || h <= 0 || stride < w) return;
+
+            // NV12 layout: Y plane (stride*h) then interleaved UV plane (stride*(h/2)).
+            // The UV plane starts right after the Y plane. Bounds-check every access against the
+            // buffer the decoder actually gave us: a layout mismatch must drop a frame, never
+            // read/write out of bounds (that would crash the process, as observed).
+            long yPlaneSize = (long)stride * h;
+            long needed = yPlaneSize + (long)stride * (h / 2);
+            byte* basePtr = (byte*)nv12;
+            byte* uvPlane = basePtr + yPlaneSize;
+            bool haveChroma = len >= needed;
             byte[] outBuf = _bgra;
+            if (outBuf == null || outBuf.Length < w * h * 4) return;
 
             fixed (byte* outPtr = outBuf)
             {
                 byte* op = outPtr;
+                int maxLen = len;
                 Parallel.For(0, h, y =>
                 {
-                    byte* yRow = yPlane + y * stride;
-                    byte* uvRow = uvPlane + (y / 2) * stride;
-                    byte* dst = op + y * w * 4;
+                    byte* yRow = basePtr + (long)y * stride;
+                    byte* uvRow = uvPlane + (long)(y / 2) * stride;
+                    byte* dst = op + (long)y * w * 4;
                     for (int x = 0; x < w; x++)
                     {
-                        // BT.709 limited-range YUV -> full-range BGRA (screen content from iOS).
                         int Y = yRow[x] - 16;
-                        int U = uvRow[x & ~1] - 128;
-                        int V = uvRow[(x & ~1) + 1] - 128;
-                        int y1 = 1192 * Y;                       // 1.164 << 10
-                        int r = (y1 + 1836 * V) >> 10;           // 1.793
-                        int g = (y1 - 218 * U - 547 * V) >> 10;  // 0.213 / 0.533
-                        int b = (y1 + 2163 * U) >> 10;           // 2.112
+                        int U = 0, V = 0;
+                        if (haveChroma)
+                        {
+                            int uvx = x & ~1;
+                            // guard the last column of the last chroma row
+                            long uoff = (long)(y / 2) * stride + uvx;
+                            if (yPlaneSize + uoff + 1 < maxLen) { U = uvRow[uvx] - 128; V = uvRow[uvx + 1] - 128; }
+                        }
+                        int y1 = 1192 * Y;                       // BT.709, limited range
+                        int r = (y1 + 1836 * V) >> 10;
+                        int g = (y1 - 218 * U - 547 * V) >> 10;
+                        int b = (y1 + 2163 * U) >> 10;
                         dst[0] = (byte)(b < 0 ? 0 : b > 255 ? 255 : b);
                         dst[1] = (byte)(g < 0 ? 0 : g > 255 ? 255 : g);
                         dst[2] = (byte)(r < 0 ? 0 : r > 255 ? 255 : r);
