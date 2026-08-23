@@ -40,6 +40,8 @@ namespace AirPlay.Services.Implementations
                     DecryptedAesKey = session.DecryptedAesKey ?? old.DecryptedAesKey,
                     MirroringListener = session.MirroringListener ?? old.MirroringListener,
                     StreamingListener = session.StreamingListener ?? old.StreamingListener,
+                    AudioControlListener = session.AudioControlListener ?? old.AudioControlListener,
+                    AudioFormat = session.AudioFormat == Models.Enums.AudioFormat.Unknown ? old.AudioFormat : session.AudioFormat,
                     SpsPps  = session.SpsPps  ?? old.SpsPps,
                     Pts = session.Pts ?? old.Pts,
                     WidthSource = session.WidthSource ?? old.WidthSource,

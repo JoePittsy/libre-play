@@ -21,6 +21,25 @@ SteeBono, while the actual pair-setup public key is derived from the fixed seed
 stricter iOS build could reject the receiver. Fix if needed: derive the TXT `pk`
 from the real Ed25519 public key.
 
+## Mirroring audio (AAC-ELD) — built; playback verified, decode needs a codec DLL
+Added on request (originally excluded because Windows has no AAC-ELD decoder). The
+full pipeline is implemented: audio RTP receive on UDP 7002/7003 → AES-CBC decrypt
+→ AAC-ELD decode via native fdk-aac (P/Invoke to libfdk-aac-2.dll) → PCM → WinRT
+AudioGraph playback.
+Verified on this machine: the AudioGraph playback path initialises and runs
+("Audio output (WinRT AudioGraph) started"), and the build is clean.
+NOT verifiable here (and the biggest risks):
+  - **The codec binary.** This machine has no fdk-aac, no C toolchain, and no way
+    to download one, so the AAC-ELD *decode* has never actually run. The receiver
+    only starts the audio listener if `libfdk-aac-2.dll` is found next to the exe;
+    otherwise audio is disabled and video is unaffected. You must supply that DLL
+    (see TESTING.md) — its ABI/entry points (aacDecoder_Open/ConfigRaw/Fill/
+    DecodeFrame) match the lifted SteeBono binding but are unexercised here.
+  - **A/V sync.** Audio is played as it arrives via a ~1s ring buffer with the
+    decoder's own timing; lip-sync against the video path is untuned and unverified.
+  - **Decrypt/format specifics** (AES-CBC keying, ELD ASC config, 480-sample
+    frames) are lifted from SteeBono and unverified against a live device.
+
 ## AirPlay-video ("AirPlay just this video") — built; player verified, iOS/HLS not
 Added on request (beyond the original brief, which excluded HLS/video streaming).
 The URL player is verified headlessly (`--selftest` writes a real H.264 MP4 and

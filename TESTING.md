@@ -83,6 +83,29 @@ What you should see, in order:
 - Lock the phone / stop mirroring → the window returns to "Waiting…", and
   starting mirroring again should reconnect automatically.
 
+## Enabling mirroring audio (optional)
+
+Hearing the phone's audio while mirroring needs a native **AAC-ELD** decoder,
+which Windows does not provide. LibrePlay uses **fdk-aac** for it. Without the DLL,
+video mirroring works exactly as before and audio is simply off (the Diagnostics
+panel says so).
+
+To turn audio on, put **`libfdk-aac-2.dll`** in the **same folder as
+`LibrePlay.exe`**, then restart. Easiest way to get it:
+
+1. Install MSYS2 (https://www.msys2.org), open the MSYS2 shell, and run:
+   ```bash
+   pacman -S mingw-w64-x86_64-fdk-aac
+   ```
+2. Copy `C:\msys64\mingw64\bin\libfdk-aac-2.dll` next to `LibrePlay.exe`. If it
+   fails to load, also copy its mingw runtime deps from that same folder
+   (`libgcc_s_seh-1.dll`, `libwinpthread-1.dll`, `libstdc++-6.dll`).
+
+The Diagnostics panel's **Audio** line shows the state: "On (WinRT AudioGraph)",
+"Off — libfdk-aac-2.dll not found…", or an audio-device error. Note: audio is only
+attempted for screen *mirroring*; DRM apps (Netflix) won't produce audio either.
+A/V lip-sync is untuned in this first version.
+
 ## Failure modes and what to capture
 
 | Symptom | Most likely cause | What to do / capture |

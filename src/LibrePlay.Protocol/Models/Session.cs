@@ -1,4 +1,5 @@
 using AirPlay.Listeners;
+using AirPlay.Models.Enums;
 
 namespace AirPlay.Models
 {
@@ -27,6 +28,8 @@ namespace AirPlay.Models
 
         public MirroringListener MirroringListener = null;
         public StreamingListener StreamingListener = null;
+        public AudioListener AudioControlListener = null;
+        public AudioFormat AudioFormat { get; set; } = AudioFormat.Unknown;
 
         public byte[] DecryptedAesKey { get; set; } = null;
         public byte[] SpsPps  { get; set; } = null;
@@ -40,5 +43,6 @@ namespace AirPlay.Models
         public bool FairPlaySetupCompleted => KeyMsg != null && EcdhShared != null && (PairVerified ?? false);
         public bool FairPlayReady => KeyMsg != null && EcdhShared != null && AesKey != null && AesIv != null;
         public bool MirroringSessionReady => StreamConnectionId != null && (MirroringSession.HasValue ? MirroringSession.Value : false);
+        public bool AudioSessionReady => AudioFormat != AudioFormat.Unknown;
     }
 }

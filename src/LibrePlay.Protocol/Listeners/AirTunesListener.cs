@@ -50,6 +50,9 @@ namespace AirPlay.Listeners
         private StreamingListener _activeStreaming;
         private CancellationToken _listenerToken = CancellationToken.None;
 
+        /// <summary>Path to native fdk-aac (libfdk-aac-2.dll) for decoding mirroring audio.</summary>
+        public string AacLibraryPath { get; set; }
+
         /// <summary>Start the persistent AirPlay-video control listener on the AirPlay port (when idle).</summary>
         public async Task StartVideoControlListenerAsync(CancellationToken cancellationToken)
         {
@@ -361,9 +364,43 @@ namespace AirPlay.Listeners
                                 response.Headers.Add("Content-Type", "application/x-apple-binary-plist");
                                 await response.WriteAsync(output, 0, output.Length).ConfigureAwait(false);
                             }
-                            // Audio streams (type 96) are out of scope for this video-only
-                            // receiver. iOS mirroring negotiates video (type 110) independently,
-                            // so we simply ignore audio SETUP requests.
+                            // Audio stream (type 96): mirroring audio (usually AAC-ELD).
+                            if (type == 96)
+                            {
+                                if (stream.ContainsKey("audioFormat"))
+                                {
+                                    session.AudioFormat = (AudioFormat)(int)stream["audioFormat"];
+                                    ProtocolDiag.Log($"Audio format: {session.AudioFormat}");
+                                }
+
+                                var streams = new Dictionary<string, List<Dictionary<string, int>>>()
+                                {
+                                    {
+                                        "streams",
+                                        new List<Dictionary<string, int>>
+                                        {
+                                            new Dictionary<string, int>
+                                            {
+                                                { "type", 96 },
+                                                { "controlPort", 7002 },
+                                                { "dataPort", 7003 }
+                                            }
+                                        }
+                                    }
+                                };
+
+                                byte[] output;
+                                using (var outputStream = new MemoryStream())
+                                {
+                                    var writerRes = new BinaryPlistWriter();
+                                    writerRes.WriteObject(outputStream, streams, false);
+                                    outputStream.Seek(0, SeekOrigin.Begin);
+                                    output = outputStream.ToArray();
+                                }
+
+                                response.Headers.Add("Content-Type", "application/x-apple-binary-plist");
+                                await response.WriteAsync(output, 0, output.Length).ConfigureAwait(false);
+                            }
                         }
                         else
                         {
@@ -427,6 +464,24 @@ namespace AirPlay.Listeners
                         }
                         // Non-mirroring sessions are handled by the persistent video-control
                         // listener (started at receiver start), so nothing to start here.
+
+                        if (session.FairPlayReady && session.AudioSessionReady && session.AudioControlListener == null)
+                        {
+                            // Mirroring audio (AAC-ELD) needs the native fdk-aac library. If it
+                            // isn't present, skip audio entirely — video mirroring is unaffected.
+                            bool codecAvailable = !string.IsNullOrWhiteSpace(AacLibraryPath) && System.IO.File.Exists(AacLibraryPath);
+                            if (codecAvailable)
+                            {
+                                var audio = new AudioListener(_receiver, session.SessionId, 7002, 7003, AacLibraryPath);
+                                await audio.StartAsync(cancellationToken).ConfigureAwait(false);
+                                session.AudioControlListener = audio;
+                                ProtocolDiag.Log($"Audio listener started ({session.AudioFormat}) using {AacLibraryPath}");
+                            }
+                            else
+                            {
+                                ProtocolDiag.Log("Audio negotiated but fdk-aac (libfdk-aac-2.dll) not found — audio disabled, video continues.");
+                            }
+                        }
                     }
                 }
             }
@@ -500,8 +555,18 @@ namespace AirPlay.Listeners
             }
             if(request.Type == RequestType.FLUSH)
             {
-                // FLUSH targets the audio pipeline, which is out of scope. Nothing to do
-                // for a video-only receiver; we still return 200 OK (default response).
+                int next_seq = -1;
+                if (request.Headers.ContainsKey("RTP-Info"))
+                {
+                    var rtpinfo = request.Headers["RTP-Info"];
+                    if (!string.IsNullOrWhiteSpace(rtpinfo))
+                    {
+                        var m = new Regex(@"seq\=([^;]*)").Match(rtpinfo);
+                        if (m.Success) int.TryParse(m.Groups[1].Value, out next_seq);
+                    }
+                }
+                if (session.AudioControlListener != null)
+                    await session.AudioControlListener.FlushAsync(next_seq);
             }
             if (request.Type == RequestType.TEARDOWN)
             {
@@ -526,6 +591,12 @@ namespace AirPlay.Listeners
                             // a subsequent "AirPlay just this video" can bind the AirPlay port.
                             await Task.Delay(50).ConfigureAwait(false);
                             await StartVideoControlListenerAsync(_listenerToken).ConfigureAwait(false);
+                        }
+                        if (type == 96 && session.AudioControlListener != null)
+                        {
+                            await session.AudioControlListener.StopAsync();
+                            session.AudioControlListener = null;
+                            session.AudioFormat = AudioFormat.Unknown;
                         }
                     }
                 }

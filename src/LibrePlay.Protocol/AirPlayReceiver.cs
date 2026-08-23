@@ -28,6 +28,10 @@ namespace AirPlay
     {
         public event EventHandler<decimal> OnSetVolumeReceived;
         public event EventHandler<H264Data> OnH264DataReceived;
+        public event EventHandler<PcmData> OnPCMDataReceived;
+
+        /// <summary>Path to the native fdk-aac library (libfdk-aac-2.dll) for AAC/AAC-ELD audio.</summary>
+        public string AacLibraryPath { get; set; }
 
         // AirPlay-video ("AirPlay just this video") relay to the host app.
         public event Action<string, double> StartVideoRequested;
@@ -69,6 +73,7 @@ namespace AirPlay
 
         public async Task StartListeners(CancellationToken cancellationToken)
         {
+            _airTunesListener.AacLibraryPath = AacLibraryPath;
             await _airTunesListener.StartAsync(cancellationToken).ConfigureAwait(false);
             // Persistent AirPlay-video control server on the AirPlay port (yields to mirroring).
             await _airTunesListener.StartVideoControlListenerAsync(cancellationToken).ConfigureAwait(false);
@@ -218,6 +223,11 @@ namespace AirPlay
         public void OnData(H264Data data)
         {
             OnH264DataReceived?.Invoke(this, data);
+        }
+
+        public void OnPCMData(PcmData data)
+        {
+            OnPCMDataReceived?.Invoke(this, data);
         }
 
         public void OnStartVideo(string contentLocation, double startPosition)

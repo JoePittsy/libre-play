@@ -45,6 +45,15 @@ namespace LibrePlay.App
 
             _receiver.OnH264DataReceived += OnH264;
 
+            // Mirroring audio: fdk-aac decodes AAC-ELD in the protocol layer; we play the PCM.
+            _receiver.AacLibraryPath = System.IO.Path.Combine(
+                System.IO.Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory, "libfdk-aac-2.dll");
+            _audio = new Audio.AudioPlayer();
+            _receiver.OnPCMDataReceived += (s, pcm) =>
+            {
+                if (pcm.Data != null) _audio.EnqueuePcm16(pcm.Data, pcm.Data.Length);
+            };
+
             // AirPlay-video ("AirPlay just this video"): drive a MF URL player into the renderer.
             _videoPlayer = new Video.AirPlayVideoPlayer((bgra, w, h) => Video.PresentExternalFrame(bgra, w, h));
             _receiver.StartVideoRequested += (url, pos) => _dispatcher.BeginInvoke(() =>
@@ -72,7 +81,15 @@ namespace LibrePlay.App
         }
 
         private readonly Video.AirPlayVideoPlayer _videoPlayer;
+        private readonly Audio.AudioPlayer _audio;
         private volatile bool _videoMode;
+
+        public bool AudioAvailable => _audio.Available;
+        public string AudioStatus => _audio.Available
+            ? "On (WinRT AudioGraph)"
+            : (System.IO.File.Exists(_receiver.AacLibraryPath)
+                ? "Audio device unavailable: " + _audio.InitError
+                : "Off — libfdk-aac-2.dll not found next to the exe (mirroring audio needs it)");
 
         public bool VideoAvailable => Video.IsAvailable;
         public string VideoInitError => Video.InitError;
@@ -82,6 +99,7 @@ namespace LibrePlay.App
             // Decode pipeline is created lazily on the first frame (with the stream's real
             // dimensions); here we only probe that the D3D11/decoder stack is available.
             Video.TryInitialize();
+            await _audio.InitializeAsync().ConfigureAwait(false);
             await _receiver.StartListeners(_cts.Token).ConfigureAwait(false);
             await _receiver.StartMdnsAsync(advertiseAddress).ConfigureAwait(false);
             _watchdog.Start();
@@ -139,6 +157,7 @@ namespace LibrePlay.App
             try { _cts.Cancel(); } catch { }
             try { _receiver.StopMdns(); } catch { }
             try { _videoPlayer.Dispose(); } catch { }
+            try { _audio.Dispose(); } catch { }
             Video.Dispose();
             _cts.Dispose();
         }
