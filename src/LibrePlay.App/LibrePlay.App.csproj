@@ -34,6 +34,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Native AAC-ELD codec for mirroring audio. Copied next to the exe on every build
+         (Debug/Release/publish) so F5 in Visual Studio picks it up. Kept out of git
+         (Fraunhofer FDK AAC license); if the file is absent, audio is simply disabled. -->
+    <None Include="native\libfdk-aac-2.dll" Condition="Exists('native\libfdk-aac-2.dll')">
+      <Link>libfdk-aac-2.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\LibrePlay.Protocol\LibrePlay.Protocol.csproj" />
   </ItemGroup>
 
