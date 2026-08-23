@@ -225,7 +225,7 @@ namespace LibrePlay.App
                         // pcmPackets = healthy playback; err names a fill fault if audio is silent.
                         Log.Info($"audio: available={_audio.Available} pcmPackets={System.Threading.Interlocked.Read(ref _pcmPackets)} " +
                                  $"pcmKB={System.Threading.Interlocked.Read(ref _pcmBytes) / 1024} quantaServed={_audio.QuantaServed} " +
-                                 $"lastErr={_audio.LastQuantumError ?? "none"}");
+                                 $"buffered={_audio.BufferedMs:F0}ms lastErr={_audio.LastQuantumError ?? "none"}");
                     }
                     catch { }
                 }

@@ -24,12 +24,29 @@ namespace LibrePlay.App.Audio
         private AudioGraph _graph;
         private AudioFrameInputNode _input;
         private readonly object _lock = new object();
-        private float[] _ring = new float[SampleRate * Channels]; // ~1s
+        private float[] _ring = new float[SampleRate * Channels]; // ~1s capacity
         private int _head, _tail, _count;
         public bool Available { get; private set; }
         public string InitError { get; private set; }
         public long QuantaServed { get; private set; }
         public string LastQuantumError { get; private set; }
+
+        // Cap on standing buffered audio. The ring only ever dropped when physically full (~1s),
+        // so after the initial burst it sat ~1s deep and every sound played ~1s late. Mirroring is
+        // real-time, so we keep the buffer shallow (like present-latest for video): never let more
+        // than this much audio queue up — drop the oldest to stay near the live edge. Overridable
+        // via LIBREPLAY_AUDIO_MS for tuning; default 120ms (a couple of AAC-ELD frames of slack).
+        private static readonly int _maxBufferedSamples = ResolveMaxBuffered();
+        private static int ResolveMaxBuffered()
+        {
+            int ms = 120;
+            var s = Environment.GetEnvironmentVariable("LIBREPLAY_AUDIO_MS");
+            if (s != null && int.TryParse(s, out var v) && v >= 10 && v <= 1000) ms = v;
+            return (int)((long)SampleRate * Channels * ms / 1000);
+        }
+
+        /// <summary>Currently buffered audio, in milliseconds (diagnostics).</summary>
+        public double BufferedMs { get { lock (_lock) return _count * 1000.0 / (SampleRate * Channels); } }
 
         public async Task<bool> InitializeAsync()
         {
@@ -77,16 +94,23 @@ namespace LibrePlay.App.Audio
         public void EnqueuePcm16(byte[] pcm, int length)
         {
             if (!Available || pcm == null || length < 4) return;
-            int samples = length / 2; // int16 samples (both channels)
             lock (_lock)
             {
                 for (int i = 0; i + 1 < length; i += 2)
                 {
-                    if (_count >= _ring.Length) { break; } // ring full: drop (bound latency)
                     short s = (short)(pcm[i] | (pcm[i + 1] << 8));
                     _ring[_tail] = s / 32768f;
                     _tail = (_tail + 1) % _ring.Length;
-                    _count++;
+                    if (_count < _ring.Length) _count++;
+                    else _head = (_head + 1) % _ring.Length; // physically full: overwrite oldest
+                }
+
+                // Keep only the freshest _maxBufferedSamples so playback tracks the live edge.
+                // Without this the buffer settled ~1s deep and audio lagged video by ~1s.
+                if (_count > _maxBufferedSamples)
+                {
+                    _head = (_head + (_count - _maxBufferedSamples)) % _ring.Length;
+                    _count = _maxBufferedSamples;
                 }
             }
         }
