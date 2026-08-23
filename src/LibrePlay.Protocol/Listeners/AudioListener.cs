@@ -34,6 +34,7 @@ namespace AirPlay.Listeners
         private Socket _cSocket;
 
         private readonly string _aacLibPath;
+        private readonly object _audioLock = new object();
 
         public AudioListener(IRtspReceiver receiver, string sessionId, ushort cport, ushort dport, string aacLibPath) : base(cport, dport)
         {
@@ -81,15 +82,16 @@ namespace AirPlay.Listeners
                     int type_c = reader.ReadByte() & ~0x80;
                     if (type_c == 0x56)
                     {
-                        InitAesCbcCipher(session.DecryptedAesKey, session.EcdhShared, session.AesIv);
-
                         mem.Position = 4;
                         var data = reader.ReadBytes(cret - 4);
 
-                        var ret = RaopBufferQueue(_raopBuffer, data, (ushort)data.Length, session);
-                        if (ret >= 0)
+                        // The control and data sockets run on separate threads and share the AES
+                        // cipher, RAOP buffer and decoder — serialize to avoid the data race that
+                        // corrupted state and crashed the process intermittently.
+                        lock (_audioLock)
                         {
-                            // ERROR
+                            InitAesCbcCipher(session.DecryptedAesKey, session.EcdhShared, session.AesIv);
+                            RaopBufferQueue(_raopBuffer, data, (ushort)data.Length, session);
                         }
                     }
                     else if (type_c == 0x54)
@@ -157,36 +159,34 @@ namespace AirPlay.Listeners
 
                 if (packet.Length >= 12)
                 {
-                    InitAesCbcCipher(session.DecryptedAesKey, session.EcdhShared, session.AesIv);
-
                     bool no_resend = false;
-                    int buf_ret;
                     byte[] audiobuf;
                     int audiobuflen = 0;
                     uint timestamp = 0;
+                    var pcmOut = new System.Collections.Generic.List<PcmData>();
 
-                    buf_ret = RaopBufferQueue(_raopBuffer, packet, (ushort)dret, session);
+                    // Shared cipher/buffer/decoder — serialize against the control-socket thread.
+                    lock (_audioLock)
+                    {
+                        InitAesCbcCipher(session.DecryptedAesKey, session.EcdhShared, session.AesIv);
+                        RaopBufferQueue(_raopBuffer, packet, (ushort)dret, session);
 
-                    //if(_raopBuffer.LastSeqNum - _raopBuffer.FirstSeqNum > (RAOP_BUFFER_LENGTH / 8))
-                    //{
-                        // Dequeue all frames in queue
                         while ((audiobuf = RaopBufferDequeue(_raopBuffer, ref audiobuflen, ref timestamp, no_resend)) != null)
                         {
-                            var pcmData = new PcmData();
-                            pcmData.Length = 960;
-                            pcmData.Data = audiobuf;
-
-                            pcmData.Pts = (ulong)(timestamp - _sync_timestamp) * 1000000UL / 44100 + _sync_time;
-
-                            _receiver.OnPCMData(pcmData);
+                            pcmOut.Add(new PcmData
+                            {
+                                Length = 960,
+                                Data = audiobuf,
+                                Pts = (ulong)(timestamp - _sync_timestamp) * 1000000UL / 44100 + _sync_time,
+                            });
                         }
-                    //}
 
-                    /* Handle possible resend requests */
-                    if (!no_resend)
-                    {
-                        RaopBufferHandleResends(_raopBuffer, _cSocket, _controlSequenceNumber);
+                        if (!no_resend)
+                            RaopBufferHandleResends(_raopBuffer, _cSocket, _controlSequenceNumber);
                     }
+
+                    // Deliver PCM outside the lock.
+                    foreach (var pcm in pcmOut) _receiver.OnPCMData(pcm);
                 }
 
                 packet = new byte[RAOP_PACKET_LENGTH];
@@ -197,7 +197,7 @@ namespace AirPlay.Listeners
 
         public Task FlushAsync(int nextSequence)
         {
-            RaopBufferFlush(_raopBuffer, nextSequence);
+            lock (_audioLock) RaopBufferFlush(_raopBuffer, nextSequence);
             return Task.CompletedTask;
         }
 

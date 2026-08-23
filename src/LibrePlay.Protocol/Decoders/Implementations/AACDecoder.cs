@@ -107,26 +107,30 @@ namespace AirPlay
         public void Dispose()
         {
             if (_decoder != IntPtr.Zero) { _aacDecoder_Close(_decoder); _decoder = IntPtr.Zero; }
+            if (_fillBuffer != IntPtr.Zero) { Marshal.FreeHGlobal(_fillBuffer); _fillBuffer = IntPtr.Zero; _fillBufferSize = 0; }
             if (_handle != IntPtr.Zero) { LibraryLoader.DlClose(_handle); _handle = IntPtr.Zero; }
             // NOTE: the original SteeBono code called Marshal.FreeBSTR(_handle) here — that treats
             // a LoadLibrary module handle as a BSTR and corrupts the heap (crashes the process on
             // dispose). Removed; DlClose already releases the library.
         }
 
+        private IntPtr _fillBuffer;
+        private int _fillBufferSize;
+
         private AACDecoderError Fill(IntPtr decoder, byte[] pBuffer, uint bufferSize, uint pBytesValid)
         {
-            var size = Marshal.SizeOf(pBuffer[0]) * pBuffer.Length;
-            var ptr = Marshal.AllocHGlobal(size);
-            Marshal.Copy(pBuffer, 0, ptr, pBuffer.Length);
-
-            var byteArrayPtr = new IntPtr[]
+            // Reuse a single unmanaged input buffer across frames. The original code allocated a
+            // new one every frame and never freed it — a steady leak over a long audio session.
+            if (pBuffer.Length > _fillBufferSize)
             {
-                ptr
-            };
+                if (_fillBuffer != IntPtr.Zero) Marshal.FreeHGlobal(_fillBuffer);
+                _fillBuffer = Marshal.AllocHGlobal(pBuffer.Length);
+                _fillBufferSize = pBuffer.Length;
+            }
+            Marshal.Copy(pBuffer, 0, _fillBuffer, pBuffer.Length);
 
-            var res = _aacDecoder_Fill(decoder, byteArrayPtr, &bufferSize, &pBytesValid);
-
-            return res;
+            var byteArrayPtr = new IntPtr[] { _fillBuffer };
+            return _aacDecoder_Fill(decoder, byteArrayPtr, &bufferSize, &pBytesValid);
         }
 
         private AACDecoderError InternalDecodeFrame(ref byte[] output, int pcm_pkt_size, uint flags)
