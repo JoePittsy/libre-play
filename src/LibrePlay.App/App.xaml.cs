@@ -1,0 +1,62 @@
+using System;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+
+namespace LibrePlay.App
+{
+    public partial class App : Application
+    {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AllocConsole();
+
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            if (e.Args.Any(a => string.Equals(a, "--selftest", StringComparison.OrdinalIgnoreCase)))
+            {
+                RunSelfTestAndExit();
+                return;
+            }
+            base.OnStartup(e);
+        }
+
+        private void RunSelfTestAndExit()
+        {
+            AllocConsole();
+            // Headless: also mirror the report to a file so it can be captured when the alloc'd
+            // console's stdout isn't redirectable.
+            string reportPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "libreplay-selftest.txt");
+            int exit = 1;
+            using (var file = new System.IO.StreamWriter(reportPath, false))
+            {
+                var tee = new TeeTextWriter(Console.Out, file);
+                Console.SetOut(tee);
+                try
+                {
+                    exit = SelfTest.SelfTestConsole.RunAsync(CancellationToken.None)
+                        .GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("SELFTEST CRASHED: " + ex);
+                }
+                Console.WriteLine();
+                Console.WriteLine("Report written to: " + reportPath);
+                tee.Flush();
+            }
+            Environment.Exit(exit);
+        }
+
+        private sealed class TeeTextWriter : System.IO.TextWriter
+        {
+            private readonly System.IO.TextWriter _a, _b;
+            public TeeTextWriter(System.IO.TextWriter a, System.IO.TextWriter b) { _a = a; _b = b; }
+            public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+            public override void Write(char c) { _a.Write(c); _b.Write(c); }
+            public override void Write(string s) { _a.Write(s); _b.Write(s); }
+            public override void WriteLine(string s) { _a.WriteLine(s); _b.WriteLine(s); }
+            public override void Flush() { _a.Flush(); _b.Flush(); }
+        }
+    }
+}

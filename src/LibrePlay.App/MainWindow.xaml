@@ -1,0 +1,96 @@
+<Window x:Class="LibrePlay.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="LibrePlay" Height="720" Width="1080"
+        Background="#0E0E12" WindowStartupLocation="Manual">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#23232B"/>
+            <Setter Property="Foreground" Value="#E6E6EE"/>
+            <Setter Property="BorderBrush" Value="#33333F"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
+        </Style>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#D8D8E4"/>
+        </Style>
+        <Style x:Key="Hdr" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#8A8AF0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Margin" Value="0,10,0,4"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Toolbar -->
+        <DockPanel Grid.Row="0" Grid.ColumnSpan="2" Background="#16161C" LastChildFill="False">
+            <Button x:Name="BtnFullscreen" Content="Fullscreen (F11)" Click="OnFullscreen" Margin="8,6,6,6"/>
+            <CheckBox x:Name="ChkTop" Content="Always on top" Foreground="#D8D8E4"
+                      VerticalAlignment="Center" Margin="4,0,12,0" Click="OnAlwaysOnTop"/>
+            <Button x:Name="BtnDiag" Content="Diagnostics ▸" Click="OnToggleDiag" Margin="0,6,8,6"/>
+            <TextBlock x:Name="TxtStatus" Text="Starting…" VerticalAlignment="Center"
+                       Foreground="#9A9AA8" Margin="8,0"/>
+        </DockPanel>
+
+        <!-- Video area -->
+        <Grid Grid.Row="1" Grid.Column="0" Background="Black">
+            <Image x:Name="VideoImage" Stretch="Uniform" RenderOptions.BitmapScalingMode="LowQuality"/>
+            <StackPanel x:Name="Overlay" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="LibrePlay" FontSize="34" HorizontalAlignment="Center" Foreground="#6E6EE0"/>
+                <TextBlock x:Name="OverlayText" FontSize="16" HorizontalAlignment="Center"
+                           Foreground="#9A9AA8" Margin="0,10,0,0"
+                           Text="Waiting for an iPhone… open Control Centre ▸ Screen Mirroring ▸ LibrePlay"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Diagnostics panel -->
+        <Border x:Name="DiagPanel" Grid.Row="1" Grid.Column="1" Width="340" Background="#14141A"
+                BorderBrush="#22222C" BorderThickness="1,0,0,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,6,12,12">
+                <StackPanel>
+                    <TextBlock Text="Diagnostics" FontSize="16" FontWeight="Bold" Foreground="#B8B8F0" Margin="0,6,0,2"/>
+
+                    <TextBlock Text="Network adapter" Style="{StaticResource Hdr}"/>
+                    <ComboBox x:Name="CmbAdapter" SelectionChanged="OnAdapterChanged"/>
+
+                    <TextBlock Text="Network profile" Style="{StaticResource Hdr}"/>
+                    <TextBlock x:Name="TxtProfile" TextWrapping="Wrap" Text="…"/>
+                    <Button x:Name="BtnFixProfile" Content="Set to Private" Click="OnFixProfile"
+                            Margin="0,6,0,0" HorizontalAlignment="Left" Visibility="Collapsed"/>
+
+                    <TextBlock Text="VPN / virtual adapters" Style="{StaticResource Hdr}"/>
+                    <TextBlock x:Name="TxtVpn" TextWrapping="Wrap" Text="…"/>
+
+                    <TextBlock Text="Firewall" Style="{StaticResource Hdr}"/>
+                    <TextBlock x:Name="TxtFirewall" TextWrapping="Wrap" Text="…"/>
+                    <Button x:Name="BtnFirewall" Content="Create firewall rules" Click="OnCreateFirewall"
+                            Margin="0,6,0,0" HorizontalAlignment="Left"/>
+
+                    <TextBlock Text="Live stream" Style="{StaticResource Hdr}"/>
+                    <TextBlock x:Name="TxtStats" TextWrapping="Wrap" FontFamily="Consolas" Text="No stream."/>
+
+                    <Border x:Name="FairPlayNotice" Background="#3A2020" BorderBrush="#7A3030"
+                            BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,10,0,0"
+                            Visibility="Collapsed">
+                        <TextBlock TextWrapping="Wrap" Foreground="#F0C0C0"
+                                   Text="Black screen? This looks like FairPlay-protected content (Netflix, Disney+, Apple TV, etc.). Those apps deliberately mirror as a black screen — LibrePlay is working; the content is DRM-protected."/>
+                    </Border>
+
+                    <TextBlock Text="Video pipeline" Style="{StaticResource Hdr}"/>
+                    <TextBlock x:Name="TxtVideo" TextWrapping="Wrap" Text="…"/>
+
+                    <Button x:Name="BtnRefresh" Content="Refresh diagnostics" Click="OnRefreshDiag" Margin="0,14,0,0" HorizontalAlignment="Left"/>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+    </Grid>
+</Window>
