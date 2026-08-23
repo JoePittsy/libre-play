@@ -104,7 +104,7 @@ namespace AirPlay.Listeners
             {
                 var remoteEndpoint = client.Client.RemoteEndPoint.ToString();
                 var stream = client.GetStream();
-                Console.WriteLine($"Client connected: {remoteEndpoint}");
+                ProtocolDiag.Log($"[port {_port}] client connected: {remoteEndpoint}");
 
                 if (_rawData)
                 {
@@ -120,13 +120,13 @@ namespace AirPlay.Listeners
                     client.Close();
                 }
 
-                Console.WriteLine($"Client disconnected: {remoteEndpoint}");
+                ProtocolDiag.Log($"[port {_port}] client disconnected: {remoteEndpoint}");
 
                 _connections.Remove(remoteEndpoint, out _);
             }
             catch (System.Exception ex)
             {
-                Console.WriteLine(ex);
+                ProtocolDiag.Log($"[port {_port}] client handler error: {ex.GetType().Name}: {ex.Message}");
             }
         }
 

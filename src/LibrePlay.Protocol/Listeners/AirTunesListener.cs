@@ -72,6 +72,10 @@ namespace AirPlay.Listeners
             var sessionId = request.Headers["Active-Remote"];
             var session = await SessionManager.Current.GetSessionAsync(sessionId);
 
+            ProtocolDiag.Log($"RTSP {request.Type} {request.Path} (body {request.Body?.Length ?? 0}B, session {sessionId})");
+
+            try
+            {
             if (request.Type == RequestType.GET && "/info".Equals(request.Path, StringComparison.OrdinalIgnoreCase))
             {
                 var dict = new Dictionary<string, object>();
@@ -517,6 +521,15 @@ namespace AirPlay.Listeners
 
             // Request w/ path '/feedback' must return 200 OK w/out response body
             // So we can do nothing here..
+            }
+            catch (Exception ex)
+            {
+                // A malformed/unexpected request (e.g. what a DRM app like Netflix triggers) must
+                // not tear down the RTSP control connection — log it and return an error status so
+                // the share survives instead of "crashing".
+                ProtocolDiag.Log($"RTSP handler error on {request.Type} {request.Path}: {ex.GetType().Name}: {ex.Message}");
+                try { response.StatusCode = Models.Enums.StatusCode.INTERNALSERVERERROR; } catch { }
+            }
 
             // Save current session
             await SessionManager.Current.CreateOrUpdateSessionAsync(sessionId, session);
