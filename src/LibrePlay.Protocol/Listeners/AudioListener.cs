@@ -35,6 +35,7 @@ namespace AirPlay.Listeners
 
         private readonly string _aacLibPath;
         private readonly object _audioLock = new object();
+        private int _cErrors, _dErrors;
 
         public AudioListener(IRtspReceiver receiver, string sessionId, ushort cport, ushort dport, string aacLibPath) : base(cport, dport)
         {
@@ -69,11 +70,11 @@ namespace AirPlay.Listeners
 
             do
             {
-                var cret = cSocket.Receive(packet, 0, RAOP_PACKET_LENGTH, SocketFlags.None, out SocketError error);
-                if(error != SocketError.Success)
-                {
-                    continue;
-                }
+                int cret;
+                try { cret = cSocket.Receive(packet, 0, RAOP_PACKET_LENGTH, SocketFlags.None, out SocketError error);
+                      if (error != SocketError.Success) { if (++_cErrors > 50) break; Thread.Sleep(2); continue; } _cErrors = 0; }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException) { if (++_cErrors > 50) break; Thread.Sleep(2); continue; }
 
                 var mem = new MemoryStream(packet);
                 using (var reader = new BinaryReader(mem))
@@ -148,11 +149,11 @@ namespace AirPlay.Listeners
 
             do
             {
-                var dret = dSocket.Receive(packet, 0, RAOP_PACKET_LENGTH, SocketFlags.None, out SocketError error);
-                if (error != SocketError.Success)
-                {
-                    continue;
-                }
+                int dret;
+                try { dret = dSocket.Receive(packet, 0, RAOP_PACKET_LENGTH, SocketFlags.None, out SocketError error);
+                      if (error != SocketError.Success) { if (++_dErrors > 50) break; Thread.Sleep(2); continue; } _dErrors = 0; }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException) { if (++_dErrors > 50) break; Thread.Sleep(2); continue; }
 
                 // RTP payload type
                 int type_d = packet[1] & ~0x80;

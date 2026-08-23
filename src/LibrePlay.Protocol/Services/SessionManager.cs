@@ -50,7 +50,35 @@ namespace AirPlay.Services.Implementations
                 };
                 return s;
             });
+
+            // Evict stale sessions. iOS uses a fresh Active-Remote per connection, so without
+            // this the dictionary (and each session's heavy audio buffers/listeners) grows on
+            // every reconnect and never frees — an unbounded leak over a long session.
+            if (_sessions.Count > MaxSessions)
+            {
+                foreach (var k in System.Linq.Enumerable.ToList(_sessions.Keys))
+                {
+                    if (_sessions.Count <= MaxSessions) break;
+                    if (k == key) continue;
+                    if (_sessions.TryRemove(k, out var stale)) DisposeSession(stale);
+                }
+            }
             return Task.CompletedTask;
+        }
+
+        private const int MaxSessions = 4;
+
+        /// <summary>Remove a session and release its listeners (call on TEARDOWN / disconnect).</summary>
+        public void Remove(string key)
+        {
+            if (key != null && _sessions.TryRemove(key, out var s)) DisposeSession(s);
+        }
+
+        private static void DisposeSession(Session s)
+        {
+            try { s.MirroringListener?.StopAsync(); } catch { }
+            try { s.AudioControlListener?.StopAsync(); } catch { }
+            try { s.StreamingListener?.StopAsync(); } catch { }
         }
     }
 }

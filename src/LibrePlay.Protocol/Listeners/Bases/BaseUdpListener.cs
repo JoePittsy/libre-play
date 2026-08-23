@@ -18,10 +18,26 @@ namespace AirPlay.Listeners
             _cSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
             _dSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, System.Net.Sockets.ProtocolType.Udp);
 
+            // Disable SIO_UDP_CONNRESET. Otherwise, after we send a resend-request and the phone's
+            // port is unreachable, Windows returns WSAECONNRESET on the next Receive — which made
+            // the receive loops tight-spin (100% CPU + heavy allocation). This suppresses that.
+            DisableUdpConnReset(_cSocket);
+            DisableUdpConnReset(_dSocket);
+
             _cSocket.Bind(new IPEndPoint(IPAddress.Any, cPort));
             _dSocket.Bind(new IPEndPoint(IPAddress.Any, dPort));
 
             _cancellationTokenSource = new CancellationTokenSource();
+        }
+
+        private static void DisableUdpConnReset(Socket socket)
+        {
+            try
+            {
+                const int SIO_UDP_CONNRESET = unchecked((int)0x9800000C);
+                socket.IOControl(SIO_UDP_CONNRESET, new byte[] { 0, 0, 0, 0 }, null);
+            }
+            catch { /* not supported on this platform; harmless */ }
         }
 
         public override Task StartAsync(CancellationToken cancellationToken)

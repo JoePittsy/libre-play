@@ -18,6 +18,12 @@ namespace LibrePlay.App
                 RunSelfTestAndExit();
                 return;
             }
+            if (e.Args.Any(a => string.Equals(a, "--memtest", StringComparison.OrdinalIgnoreCase)))
+            {
+                AllocConsole();
+                try { Video.MemStress.Run(6000); } catch (Exception ex) { Console.WriteLine("memtest: " + ex); }
+                Environment.Exit(0);
+            }
             Log.Init();
             AirPlay.ProtocolDiag.Sink = Log.Info;   // capture mirroring payload/decrypt diagnostics
 

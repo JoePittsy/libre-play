@@ -128,9 +128,26 @@ namespace LibrePlay.App
             Video.Enqueue(data);
         }
 
+        private int _memTick;
         private void Watchdog_Tick(object sender, EventArgs e)
         {
             Stats.Tick();
+
+            // Memory telemetry every ~10s so a long real session's growth curve is captured
+            // (working set vs GC heap tells us managed-vs-native; correlate with state/frames).
+            if (++_memTick % 10 == 0)
+            {
+                try
+                {
+                    var p = System.Diagnostics.Process.GetCurrentProcess(); p.Refresh();
+                    var s2 = Stats.Snapshot();
+                    Log.Info($"mem: workingSet={p.WorkingSet64 / 1048576}MB private={p.PrivateMemorySize64 / 1048576}MB " +
+                             $"gcHeap={GC.GetTotalMemory(false) / 1048576}MB threads={p.Threads.Count} " +
+                             $"state={State} audioMode={_videoMode} frames={s2.FramesDecoded}");
+                }
+                catch { }
+            }
+
             var snap = Stats.Snapshot();
             // Video playback controls its own lifecycle (via /stop); don't reset under it.
             if (_videoMode) return;

@@ -82,6 +82,8 @@ namespace LibrePlay.App.Video
             }
         }
 
+        internal static List<byte[]> EncodeSampleAus() => Encode();
+
         private static List<byte[]> Encode()
         {
             var clsid = CLSID_MSH264Encoder;

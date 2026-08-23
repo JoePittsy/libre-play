@@ -132,7 +132,10 @@ namespace AirPlay.Listeners
 
         private async Task ReadFormattedAsync(TcpClient client, NetworkStream stream, CancellationToken cancellationToken)
         {
-            if (client.Connected && stream.CanRead)
+            // Loop per message batch. This was recursion (await ReadFormattedAsync at the end),
+            // which retained one async frame + its buffers per batch for the life of a long-lived
+            // RTSP connection — an unbounded leak. An outer loop reuses a single frame.
+            while (client.Connected && stream.CanRead && !cancellationToken.IsCancellationRequested)
             {
                 int retBytes = 0;
                 string raw = string.Empty;
@@ -203,10 +206,10 @@ namespace AirPlay.Listeners
                     }
                 }
 
-                // If we have read some bytes, leave connection open and wait for next message
-                if (retBytes != 0)
+                // Nothing read → peer closed or idle; exit. Otherwise loop for the next message.
+                if (retBytes == 0)
                 {
-                    await ReadFormattedAsync(client, stream, cancellationToken);
+                    break;
                 }
             }
         }
