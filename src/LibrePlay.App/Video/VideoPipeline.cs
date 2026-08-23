@@ -23,10 +23,9 @@ namespace LibrePlay.App.Video
     /// server, and presents decoded frames into a WPF WriteableBitmap. BufferTime = 0 and
     /// RealTimePlayback = true keep latency minimal (brief-mandated MediaStreamSource path).
     ///
-    /// Rendering copies each decoded frame into a D3D11 texture then reads it back to the CPU,
-    /// which is the robust route into WPF without the D3D9/D3DImage shared-surface interop.
-    /// The whole pipeline degrades gracefully: if init fails, IsAvailable stays false and the
-    /// app keeps running (advertising + diagnostics) with a message instead of crashing.
+    /// The pipeline is created once and kept warm; frames that arrive before the first sample is
+    /// requested are buffered (so the initial keyframe/SPS is never dropped), and the render
+    /// target is sized to the decoder's *actual* output on the first decoded frame.
     /// </summary>
     public sealed class VideoPipeline : IDisposable
     {
@@ -42,15 +41,18 @@ namespace LibrePlay.App.Video
         private MediaStreamSource _mss;
         private VideoStreamDescriptor _descriptor;
         private WinRTMediaPlayer _player;
-        private MediaStreamSourceSampleRequest _pendingRequest;
         private MediaStreamSourceSampleRequestDeferral _pendingDeferral;
+        private MediaStreamSourceSampleRequest _pendingRequest;
 
         private readonly object _queueLock = new object();
         private readonly System.Collections.Generic.Queue<H264Data> _queue = new();
 
-        private int _width, _height;
+        private int _texW, _texH;   // current render-target size
+        private int _hintW = 1920, _hintH = 1080;
         private long _sampleIndex;
         private bool _running;
+        private long _samplesEmitted;
+        private long _framesShown;
 
         public WriteableBitmap Bitmap { get; private set; }
         public bool IsAvailable { get; private set; }
@@ -72,14 +74,8 @@ namespace LibrePlay.App.Video
                 var featureLevels = new[] { FeatureLevel.Level_11_1, FeatureLevel.Level_11_0 };
                 D3D11.D3D11CreateDevice(null, DriverType.Hardware, flags, featureLevels,
                     out _device, out _context).CheckError();
-
-                // A multithread lock is required because MediaPlayer's frame-server thread and our
-                // readback share the immediate context.
                 using (var mt = _device.QueryInterface<ID3D11Multithread>())
-                {
                     mt.SetMultithreadProtected(true);
-                }
-
                 IsAvailable = true;
                 return true;
             }
@@ -87,114 +83,117 @@ namespace LibrePlay.App.Video
             {
                 InitError = ex.Message;
                 IsAvailable = false;
+                Log.Err("D3D11 device creation failed", ex);
                 return false;
             }
         }
 
-        public void Start(int width, int height)
+        /// <summary>Create the decode pipeline once and keep it running.</summary>
+        public void Start(int hintWidth, int hintHeight)
         {
-            if (!IsAvailable) return;
-            Stop();
+            if (!IsAvailable || _running) return;
+            _hintW = hintWidth > 0 ? hintWidth : 1920;
+            _hintH = hintHeight > 0 ? hintHeight : 1080;
 
-            _width = width > 0 ? width : 1920;
-            _height = height > 0 ? height : 1080;
-
-            var props = VideoEncodingProperties.CreateH264();
-            props.Width = (uint)_width;
-            props.Height = (uint)_height;
-            _descriptor = new VideoStreamDescriptor(props);
-
-            _mss = new MediaStreamSource(_descriptor)
+            try
             {
-                BufferTime = TimeSpan.Zero,
-                IsLive = true,
-            };
-            _mss.CanSeek = false;
-            _mss.SampleRequested += OnSampleRequested;
-            _mss.Starting += (s, e) => e.Request.SetActualStartPosition(TimeSpan.Zero);
+                var props = VideoEncodingProperties.CreateH264();
+                props.Width = (uint)_hintW;
+                props.Height = (uint)_hintH;
+                _descriptor = new VideoStreamDescriptor(props);
 
-            _player = new WinRTMediaPlayer
+                _mss = new MediaStreamSource(_descriptor)
+                {
+                    BufferTime = TimeSpan.Zero,
+                    IsLive = true,
+                };
+                _mss.CanSeek = false;
+                _mss.SampleRequested += OnSampleRequested;
+                _mss.Starting += (s, e) => { Log.Info("MSS Starting"); e.Request.SetActualStartPosition(TimeSpan.Zero); };
+                _mss.Closed += (s, e) => Log.Warn("MSS Closed: " + e.Request.Reason);
+
+                _player = new WinRTMediaPlayer
+                {
+                    IsVideoFrameServerEnabled = true,
+                    RealTimePlayback = true,
+                    AutoPlay = true,
+                };
+                _player.CommandManager.IsEnabled = false;
+                _player.VideoFrameAvailable += OnVideoFrameAvailable;
+                _player.MediaFailed += (s, e) => Log.Err($"MediaFailed: {e.Error} / {e.ErrorMessage} / {e.ExtendedErrorCode}");
+                _player.MediaOpened += (s, e) => Log.Info("MediaOpened");
+                _player.PlaybackSession.PlaybackStateChanged += (s, e) => Log.Info("PlaybackState=" + s.PlaybackState);
+                _player.Source = MediaSource.CreateFromMediaStreamSource(_mss);
+
+                _running = true;
+                _player.Play();
+                Log.Info($"Video pipeline started (hint {_hintW}x{_hintH})");
+            }
+            catch (Exception ex)
             {
-                IsVideoFrameServerEnabled = true,
-                RealTimePlayback = true,
-                AutoPlay = true,
-            };
-            _player.CommandManager.IsEnabled = false;
-            _player.VideoFrameAvailable += OnVideoFrameAvailable;
-            _player.Source = MediaSource.CreateFromMediaStreamSource(_mss);
-
-            EnsureBitmap();
-            EnsureTextures();
-
-            _running = true;
-            _player.Play();
+                Log.Err("Video pipeline Start failed", ex);
+                _running = false;
+            }
         }
 
-        public void Stop()
+        public void Reset()
         {
-            _running = false;
-            try { _player?.Dispose(); } catch { }
-            _player = null;
-            _mss = null;
+            // On disconnect: drop buffered frames but keep the decoder warm. iOS sends fresh
+            // SPS/IDR on reconnect so the decoder re-syncs.
             lock (_queueLock) _queue.Clear();
-            _pendingRequest = null;
-            _pendingDeferral = null;
+            _stats.Reset();
         }
 
-        /// <summary>Feed one decoded-from-the-wire H.264 access unit (Annex-B) to the decoder.</summary>
         public void Enqueue(H264Data data)
         {
-            if (!_running || data.Data == null || data.Data.Length == 0) return;
+            if (!IsAvailable || data.Data == null || data.Data.Length == 0) return;
+            // Lazily create the decoder on the first frame, using its real dimensions.
+            if (!_running)
+            {
+                try { _dispatcher.Invoke(() => Start(data.Width, data.Height)); }
+                catch (Exception ex) { Log.Err("lazy Start failed", ex); }
+            }
+            if (!_running) return;
             _stats.OnFrameArrived(data.Width, data.Height, data.Data.Length);
+            if (data.Width > 0) _hintW = data.Width;
+            if (data.Height > 0) _hintH = data.Height;
 
-            MediaStreamSourceSampleRequestDeferral deferral;
-            MediaStreamSourceSampleRequest request;
+            MediaStreamSourceSampleRequestDeferral deferral = null;
+            MediaStreamSourceSampleRequest request = null;
             lock (_queueLock)
             {
-                if (_queue.Count > 8)
-                {
-                    _queue.Dequeue();       // drop oldest to bound latency
-                    _stats.OnFrameDropped();
-                }
+                if (_queue.Count > 12) { _queue.Dequeue(); _stats.OnFrameDropped(); }
                 _queue.Enqueue(data);
-                request = _pendingRequest;
-                deferral = _pendingDeferral;
-                _pendingRequest = null;
-                _pendingDeferral = null;
+                if (_pendingRequest != null)
+                {
+                    request = _pendingRequest; deferral = _pendingDeferral;
+                    _pendingRequest = null; _pendingDeferral = null;
+                }
             }
-            if (request != null) FulfilRequest(request, deferral);
+            if (request != null)
+            {
+                H264Data d;
+                lock (_queueLock) { d = _queue.Count > 0 ? _queue.Dequeue() : default; }
+                if (d.Data != null) EmitSample(request, d);
+                deferral?.Complete();
+            }
         }
 
         private void OnSampleRequested(MediaStreamSource sender, MediaStreamSourceSampleRequestedEventArgs args)
         {
             var request = args.Request;
             H264Data data;
-            bool have;
             lock (_queueLock)
             {
-                have = _queue.Count > 0;
-                if (have) { data = _queue.Dequeue(); }
-                else
+                if (_queue.Count == 0)
                 {
-                    // No frame yet: defer and fulfil when Enqueue arrives.
                     _pendingRequest = request;
                     _pendingDeferral = request.GetDeferral();
                     return;
                 }
-            }
-            EmitSample(request, data);
-        }
-
-        private void FulfilRequest(MediaStreamSourceSampleRequest request, MediaStreamSourceSampleRequestDeferral deferral)
-        {
-            H264Data data;
-            lock (_queueLock)
-            {
-                if (_queue.Count == 0) { deferral?.Complete(); return; }
                 data = _queue.Dequeue();
             }
             EmitSample(request, data);
-            deferral?.Complete();
         }
 
         private void EmitSample(MediaStreamSourceSampleRequest request, H264Data data)
@@ -207,27 +206,47 @@ namespace LibrePlay.App.Video
                 sample.Duration = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
                 sample.KeyFrame = data.FrameType == 5;
                 _sampleIndex++;
+                long n = ++_samplesEmitted;
+                if (n <= 3 || n % 120 == 0)
+                    Log.Info($"emitted sample #{n} len={data.Data.Length} key={sample.KeyFrame} {data.Width}x{data.Height}");
                 request.Sample = sample;
             }
-            catch
+            catch (Exception ex)
             {
+                Log.Err("EmitSample failed", ex);
                 request.Sample = null;
             }
         }
 
         private void OnVideoFrameAvailable(WinRTMediaPlayer sender, object args)
         {
-            if (!_running || _winrtSurface == null) return;
+            if (!_running) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
+                int w = (int)sender.PlaybackSession.NaturalVideoWidth;
+                int h = (int)sender.PlaybackSession.NaturalVideoHeight;
+                if (w <= 0 || h <= 0) { w = _hintW; h = _hintH; }
+                if (w != _texW || h != _texH || _winrtSurface == null)
+                {
+                    EnsureTextures(w, h);
+                    EnsureBitmap(w, h);
+                }
+                if (_winrtSurface == null) return;
+
                 sender.CopyFrameToVideoSurface(_winrtSurface);
                 _context.CopyResource(_stagingTex, _rgbaTex);
                 BlitToBitmap();
+
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 _stats.OnFrameDecoded(ms);
+                long f = ++_framesShown;
+                if (f == 1 || f % 120 == 0) Log.Info($"frame shown #{f} {w}x{h} ({ms:F1} ms)");
             }
-            catch { /* transient frame errors are non-fatal */ }
+            catch (Exception ex)
+            {
+                if (_framesShown < 3) Log.Err("VideoFrameAvailable copy failed", ex);
+            }
         }
 
         private unsafe void BlitToBitmap()
@@ -237,8 +256,8 @@ namespace LibrePlay.App.Video
             {
                 IntPtr src = map.DataPointer;
                 int rowPitch = (int)map.RowPitch;
-                int w = _width, h = _height;
-                long lumaSum = 0; // for FairPlay black-frame heuristic (sample sparse pixels)
+                int w = _texW, h = _texH;
+                long lumaSum = 0;
 
                 _dispatcher.Invoke(() =>
                 {
@@ -249,60 +268,43 @@ namespace LibrePlay.App.Video
                         IntPtr dst = Bitmap.BackBuffer;
                         int dstStride = Bitmap.BackBufferStride;
                         for (int y = 0; y < h; y++)
-                        {
                             System.Buffer.MemoryCopy((void*)(src + y * rowPitch), (void*)(dst + y * dstStride),
                                 dstStride, Math.Min(rowPitch, dstStride));
-                        }
                         Bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
                     }
                     finally { Bitmap.Unlock(); }
                 });
 
-                // Sparse luma sample for the "black screen" (FairPlay-protected) heuristic.
-                byte* p = (byte*)src;
-                int samples = 0;
+                byte* p = (byte*)src; int samples = 0;
                 for (int y = 0; y < h; y += 64)
                     for (int x = 0; x < w; x += 64)
-                    {
-                        byte* px = p + y * rowPitch + x * 4;
-                        lumaSum += (px[0] + px[1] + px[2]);
-                        samples++;
-                    }
+                    { byte* px = p + y * rowPitch + x * 4; lumaSum += px[0] + px[1] + px[2]; samples++; }
                 double avg = samples > 0 ? lumaSum / (double)(samples * 3) : 0;
-                _stats.SetFairPlaySuspected(avg < 4.0);
+                _stats.SetFairPlaySuspected(avg < 4.0 && _framesShown > 30);
             }
-            finally
-            {
-                _context.Unmap(_stagingTex, 0);
-            }
+            finally { _context.Unmap(_stagingTex, 0); }
         }
 
-        private void EnsureBitmap()
+        private void EnsureBitmap(int w, int h)
         {
             _dispatcher.Invoke(() =>
             {
-                Bitmap = new WriteableBitmap(_width, _height, 96, 96, PixelFormats.Bgra32, null);
+                Bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
                 BitmapCreated?.Invoke(Bitmap);
             });
         }
 
-        private void EnsureTextures()
+        private void EnsureTextures(int w, int h)
         {
-            _rgbaTex?.Dispose();
-            _stagingTex?.Dispose();
+            _rgbaTex?.Dispose(); _stagingTex?.Dispose();
+            _winrtSurface = null;
 
             var desc = new Texture2DDescription
             {
-                Width = (uint)_width,
-                Height = (uint)_height,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = Format.B8G8R8A8_UNorm,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Default,
-                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-                CPUAccessFlags = CpuAccessFlags.None,
-                MiscFlags = ResourceOptionFlags.None,
+                Width = (uint)w, Height = (uint)h, MipLevels = 1, ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm, SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default, BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+                CPUAccessFlags = CpuAccessFlags.None, MiscFlags = ResourceOptionFlags.None,
             };
             _rgbaTex = _device.CreateTexture2D(desc);
 
@@ -314,15 +316,16 @@ namespace LibrePlay.App.Video
 
             using var dxgi = _rgbaTex.QueryInterface<IDXGISurface>();
             _winrtSurface = Direct3DInterop.CreateSurface(dxgi.NativePointer);
+            _texW = w; _texH = h;
+            Log.Info($"render target sized {w}x{h}");
         }
 
         public void Dispose()
         {
-            Stop();
-            _rgbaTex?.Dispose();
-            _stagingTex?.Dispose();
-            _context?.Dispose();
-            _device?.Dispose();
+            _running = false;
+            try { _player?.Dispose(); } catch { }
+            _rgbaTex?.Dispose(); _stagingTex?.Dispose();
+            _context?.Dispose(); _device?.Dispose();
         }
     }
 }

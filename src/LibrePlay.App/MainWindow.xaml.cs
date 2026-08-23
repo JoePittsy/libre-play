@@ -57,9 +57,10 @@ namespace LibrePlay.App
                 TxtStatus.Text = "Failed to start receiver: " + ex.Message;
             }
 
-            TxtVideo.Text = _controller.VideoAvailable
+            TxtVideo.Text = (_controller.VideoAvailable
                 ? "Media Foundation H.264 decoder ready (MediaStreamSource, BufferTime=0, real-time)."
-                : "Video pipeline unavailable: " + _controller.VideoInitError + "\nThe app still advertises and shows diagnostics.";
+                : "Video pipeline unavailable: " + _controller.VideoInitError + "\nThe app still advertises and shows diagnostics.")
+                + "\n\nLog: " + (Log.LogPath ?? "(disabled)");
 
             _statsTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
             _statsTimer.Tick += (s2, e2) => UpdateStats();

@@ -34,7 +34,6 @@ namespace LibrePlay.App
         public event Action<System.Windows.Media.Imaging.WriteableBitmap> BitmapReady;
 
         private volatile bool _pipelineStarted;
-        private int _pendingWidth, _pendingHeight;
 
         public AppController(Dispatcher dispatcher, AirPlayReceiverConfig config)
         {
@@ -55,10 +54,13 @@ namespace LibrePlay.App
 
         public async Task StartAsync(IPAddress advertiseAddress)
         {
+            // Decode pipeline is created lazily on the first frame (with the stream's real
+            // dimensions); here we only probe that the D3D11/decoder stack is available.
             Video.TryInitialize();
             await _receiver.StartListeners(_cts.Token).ConfigureAwait(false);
             await _receiver.StartMdnsAsync(advertiseAddress).ConfigureAwait(false);
             _watchdog.Start();
+            Log.Info("Receiver started, listeners + mDNS up");
         }
 
         public async Task RestartMdnsAsync(IPAddress advertiseAddress)
@@ -68,18 +70,11 @@ namespace LibrePlay.App
 
         private void OnH264(object sender, H264Data data)
         {
-            // First frame (or first after a reset): (re)start the decode pipeline with the
-            // stream's dimensions, on the UI thread, then forward frames.
             if (!_pipelineStarted)
             {
-                _pendingWidth = data.Width > 0 ? data.Width : 1920;
-                _pendingHeight = data.Height > 0 ? data.Height : 1080;
                 _pipelineStarted = true;
-                _dispatcher.BeginInvoke(() =>
-                {
-                    Video.Start(_pendingWidth, _pendingHeight);
-                    SetState(ConnectionState.Connected);
-                });
+                Log.Info($"first H.264 frame: {data.Width}x{data.Height} type={data.FrameType} len={data.Data?.Length}");
+                SetState(ConnectionState.Connected);
             }
             Video.Enqueue(data);
         }
@@ -92,9 +87,9 @@ namespace LibrePlay.App
             if (State == ConnectionState.Connected && snap.MsSinceLastFrame > 3000)
             {
                 _pipelineStarted = false;
-                Video.Stop();
-                Stats.Reset();
+                Video.Reset();     // keep decoder warm; iOS re-sends SPS/IDR on reconnect
                 SetState(ConnectionState.Idle);
+                Log.Info("sender idle > 3s, reset to waiting");
             }
         }
 

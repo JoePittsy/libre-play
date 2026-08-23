@@ -18,6 +18,8 @@ namespace LibrePlay.App
                 RunSelfTestAndExit();
                 return;
             }
+            Log.Init();
+            AirPlay.ProtocolDiag.Sink = Log.Info;   // capture mirroring payload/decrypt diagnostics
             base.OnStartup(e);
         }
 

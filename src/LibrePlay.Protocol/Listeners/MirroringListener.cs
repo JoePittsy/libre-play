@@ -110,16 +110,18 @@ namespace AirPlay.Listeners
                                 if (header.PayloadType == 0)
                                 {
                                     DecryptVideoData(payload, out byte[] output);
+                                    ProtocolDiag.Log($"mirror type=0 payloadSize={header.PayloadSize} spsPps={(session.SpsPps?.Length ?? 0)} firstBytes={FirstHex(output, 8)}");
                                     ProcessVideo(output, session.SpsPps, session.Pts.Value, session.WidthSource.Value, session.HeightSource.Value);
                                 }
                                 else if (header.PayloadType == 1)
                                 {
                                     ProcessSpsPps(payload, out byte[] spsPps);
                                     session.SpsPps = spsPps;
+                                    ProtocolDiag.Log($"mirror type=1 (SPS/PPS) payloadSize={header.PayloadSize} spsPpsLen={(spsPps?.Length ?? 0)}");
                                 }
                                 else
                                 {
-                                    // SKIP
+                                    ProtocolDiag.Log($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
                                 }
                             }
                             catch (Exception e)
@@ -201,22 +203,29 @@ namespace AirPlay.Listeners
 
         private void ProcessVideo(byte[] payload, byte[] spsPps, long pts, int widthSource, int heightSource)
         {
-            int nalu_size = 0;
-            while (nalu_size < payload.Length)
+            // Convert AVCC (4-byte big-endian NAL length prefixes) to Annex-B start codes,
+            // walking EVERY NAL in the access unit. The original SteeBono loop bailed after the
+            // first NAL on any multi-NAL packet, silently dropping the frame; that is fixed here.
+            // A malformed first length almost always means the AES-CTR decrypt produced garbage,
+            // so we drop the frame rather than feed the decoder junk (which shows as black).
+            int pos = 0;
+            int nalCount = 0;
+            while (pos + 4 <= payload.Length)
             {
-                int nc_len = (payload[nalu_size + 3] & 0xFF) | ((payload[nalu_size + 2] & 0xFF) << 8) | ((payload[nalu_size + 1] & 0xFF) << 16) | ((payload[nalu_size] & 0xFF) << 24);
-                if (nc_len > 0)
+                int nc_len = (payload[pos + 3] & 0xFF) | ((payload[pos + 2] & 0xFF) << 8)
+                           | ((payload[pos + 1] & 0xFF) << 16) | ((payload[pos] & 0xFF) << 24);
+                if (nc_len <= 0 || pos + 4 + (long)nc_len > payload.Length)
                 {
-                    payload[nalu_size] = 0;
-                    payload[nalu_size + 1] = 0;
-                    payload[nalu_size + 2] = 0;
-                    payload[nalu_size + 3] = 1;
-                    nalu_size += nc_len + 4;
+                    if (nalCount == 0)
+                    {
+                        ProtocolDiag.Log($"ProcessVideo: dropping frame, bad NAL length {nc_len} (payload {payload.Length}B) — likely decrypt/framing mismatch");
+                        return;
+                    }
+                    break;
                 }
-                if (payload.Length - nc_len > 4)
-                {
-                    return;
-                }
+                payload[pos] = 0; payload[pos + 1] = 0; payload[pos + 2] = 0; payload[pos + 3] = 1;
+                pos += 4 + nc_len;
+                nalCount++;
             }
 
             if (spsPps.Length != 0)
@@ -246,8 +255,18 @@ namespace AirPlay.Listeners
                 h264Data.Width = widthSource;
                 h264Data.Height = heightSource;
 
+                ProtocolDiag.Log($"ProcessVideo: emit frameType={h264Data.FrameType} nals={nalCount} len={h264Data.Length} {widthSource}x{heightSource}");
                 _receiver.OnData(h264Data);
             }
+        }
+
+        private static string FirstHex(byte[] data, int n)
+        {
+            if (data == null || data.Length == 0) return "(empty)";
+            int c = Math.Min(n, data.Length);
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < c; i++) sb.Append(data[i].ToString("X2"));
+            return sb.ToString();
         }
 
         private void ProcessSpsPps(byte[] payload, out byte[] spsPps)
