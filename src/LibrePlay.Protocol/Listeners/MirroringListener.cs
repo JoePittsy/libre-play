@@ -121,7 +121,24 @@ namespace AirPlay.Listeners
                                 }
                                 else
                                 {
-                                    ProtocolDiag.Log($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
+                                    // Experimental: large type-5 payloads appear when the screen
+                                    // is static / transitioning (exactly when the picture froze).
+                                    // Try decoding them as video via a FRESH cipher (counter 0) so
+                                    // the type-0 stream is never disturbed. The bad-NAL guard in
+                                    // ProcessVideo discards them harmlessly if they aren't video.
+                                    if (header.PayloadSize > 1000 && session.SpsPps != null && session.Pts.HasValue)
+                                    {
+                                        var dec = DecryptFresh(payload);
+                                        if (dec != null)
+                                        {
+                                            ProtocolDiag.Log($"mirror type=5 (probe) size={header.PayloadSize} firstBytes={FirstHex(dec, 8)}");
+                                            ProcessVideo(dec, session.SpsPps, session.Pts.Value, session.WidthSource ?? 0, session.HeightSource ?? 0);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        ProtocolDiag.Log($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
+                                    }
                                 }
                             }
                             catch (Exception e)
@@ -199,6 +216,28 @@ namespace AirPlay.Listeners
             var cipherParameters = new ParametersWithIV(keyParameter, decryptAesIV, 0, decryptAesIV.Length);
 
             _aesCtrDecrypt.Init(false, cipherParameters);
+
+            _streamKey = decryptAesKey;
+            _streamIv = decryptAesIV;
+        }
+
+        private byte[] _streamKey, _streamIv;
+
+        /// <summary>
+        /// One-shot decrypt of a payload with a FRESH AES-CTR cipher (counter 0), independent of
+        /// the continuous type-0 stream cipher. Used to probe/handle type-5 payloads without ever
+        /// disturbing the type-0 keystream.
+        /// </summary>
+        private byte[] DecryptFresh(byte[] data)
+        {
+            if (_streamKey == null) return null;
+            var cipher = CipherUtilities.GetCipher("AES/CTR/NoPadding");
+            var keyParameter = ParameterUtilities.CreateKeyParameter("AES", _streamKey);
+            cipher.Init(false, new ParametersWithIV(keyParameter, _streamIv, 0, _streamIv.Length));
+            var outp = new byte[data.Length];
+            int n = cipher.ProcessBytes(data, 0, data.Length, outp, 0);
+            cipher.DoFinal(outp, n);
+            return outp;
         }
 
         private void ProcessVideo(byte[] payload, byte[] spsPps, long pts, int widthSource, int heightSource)
