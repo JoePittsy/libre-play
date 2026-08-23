@@ -162,7 +162,15 @@ namespace LibrePlay.App.Video
             MediaStreamSourceSampleRequest request = null;
             lock (_queueLock)
             {
-                if (_queue.Count > 12) { _queue.Dequeue(); _stats.OnFrameDropped(); }
+                // Bound latency, but NEVER drop a keyframe (IDR): dropping the IDR desyncs the
+                // decoder and freezes the picture until iOS sends the next one (seconds later).
+                // Drop the oldest non-keyframe instead; only if the whole backlog is keyframes
+                // do we drop the oldest outright.
+                if (_queue.Count >= 90)
+                {
+                    if (!TryDropOldestNonKeyframe()) _queue.Dequeue();
+                    _stats.OnFrameDropped();
+                }
                 _queue.Enqueue(data);
                 if (_pendingRequest != null)
                 {
@@ -177,6 +185,20 @@ namespace LibrePlay.App.Video
                 if (d.Data != null) EmitSample(request, d);
                 deferral?.Complete();
             }
+        }
+
+        private bool TryDropOldestNonKeyframe()
+        {
+            // Caller holds _queueLock. Rebuild the queue without the first non-keyframe.
+            int n = _queue.Count;
+            bool dropped = false;
+            for (int i = 0; i < n; i++)
+            {
+                var item = _queue.Dequeue();
+                if (!dropped && item.FrameType != 5) { dropped = true; continue; }
+                _queue.Enqueue(item);
+            }
+            return dropped;
         }
 
         private void OnSampleRequested(MediaStreamSource sender, MediaStreamSourceSampleRequestedEventArgs args)
@@ -249,40 +271,46 @@ namespace LibrePlay.App.Video
             }
         }
 
+        private byte[][] _frameBuffers;
+        private int _bufIndex;
+
         private unsafe void BlitToBitmap()
         {
+            int w = _texW, h = _texH;
+            int stride = w * 4;
+            // Copy the decoded frame off the GPU into a managed buffer on THIS (frame-server)
+            // thread, then present it to the WriteableBitmap asynchronously. Keeping the heavy
+            // GPU->CPU copy off the UI thread stops backpressure from filling the frame queue.
+            if (_frameBuffers == null || _frameBuffers[0].Length != stride * h)
+                _frameBuffers = new[] { new byte[stride * h], new byte[stride * h] };
+            var buf = _frameBuffers[_bufIndex & 1];
+            _bufIndex++;
+
             var map = _context.Map(_stagingTex, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+            long lumaSum = 0; int samples = 0;
             try
             {
-                IntPtr src = map.DataPointer;
+                byte* src = (byte*)map.DataPointer;
                 int rowPitch = (int)map.RowPitch;
-                int w = _texW, h = _texH;
-                long lumaSum = 0;
-
-                _dispatcher.Invoke(() =>
+                fixed (byte* dst = buf)
                 {
-                    if (Bitmap == null) return;
-                    Bitmap.Lock();
-                    try
-                    {
-                        IntPtr dst = Bitmap.BackBuffer;
-                        int dstStride = Bitmap.BackBufferStride;
-                        for (int y = 0; y < h; y++)
-                            System.Buffer.MemoryCopy((void*)(src + y * rowPitch), (void*)(dst + y * dstStride),
-                                dstStride, Math.Min(rowPitch, dstStride));
-                        Bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
-                    }
-                    finally { Bitmap.Unlock(); }
-                });
-
-                byte* p = (byte*)src; int samples = 0;
+                    for (int y = 0; y < h; y++)
+                        System.Buffer.MemoryCopy(src + y * rowPitch, dst + y * stride, stride, Math.Min(rowPitch, stride));
+                }
                 for (int y = 0; y < h; y += 64)
                     for (int x = 0; x < w; x += 64)
-                    { byte* px = p + y * rowPitch + x * 4; lumaSum += px[0] + px[1] + px[2]; samples++; }
-                double avg = samples > 0 ? lumaSum / (double)(samples * 3) : 0;
-                _stats.SetFairPlaySuspected(avg < 4.0 && _framesShown > 30);
+                    { byte* px = src + y * rowPitch + x * 4; lumaSum += px[0] + px[1] + px[2]; samples++; }
             }
             finally { _context.Unmap(_stagingTex, 0); }
+
+            double avg = samples > 0 ? lumaSum / (double)(samples * 3) : 0;
+            _stats.SetFairPlaySuspected(avg < 4.0 && _framesShown > 30);
+
+            _dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+            {
+                if (Bitmap == null || Bitmap.PixelWidth != w || Bitmap.PixelHeight != h) return;
+                try { Bitmap.WritePixels(new Int32Rect(0, 0, w, h), buf, stride, 0); } catch { }
+            }));
         }
 
         private void EnsureBitmap(int w, int h)
