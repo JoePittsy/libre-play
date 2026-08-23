@@ -19,7 +19,20 @@
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableComHosting>false</EnableComHosting>
+
+    <!-- Memory: the real live set is tiny (~150MB), but mirroring allocates large (LOH-sized)
+         video buffers at 60fps. With the default GC the heap was observed to balloon to many GB
+         during a live session before a Gen2 sweep, pinning the machine. Workstation + concurrent
+         GC (not Server, which keeps a per-core heap and grows aggressively for throughput) plus
+         ConserveMemory make the collector reclaim the LOH and return segments to the OS promptly. -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" Trim="false" />
+    <RuntimeHostConfigurationOption Include="System.GC.RetainVM" Value="false" Trim="false" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Video decode drives the Media Foundation H.264 decoder MFT directly (the WinRT

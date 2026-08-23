@@ -110,7 +110,7 @@ namespace AirPlay.Listeners
                                 if (header.PayloadType == 0)
                                 {
                                     DecryptVideoData(payload, out byte[] output);
-                                    ProtocolDiag.Log($"mirror type=0 payloadSize={header.PayloadSize} spsPps={(session.SpsPps?.Length ?? 0)} firstBytes={FirstHex(output, 8)}");
+                                    ProtocolDiag.LogVerbose($"mirror type=0 payloadSize={header.PayloadSize} spsPps={(session.SpsPps?.Length ?? 0)} firstBytes={FirstHex(output, 8)}");
                                     ProcessVideo(output, session.SpsPps, session.Pts.Value, session.WidthSource.Value, session.HeightSource.Value);
                                 }
                                 else if (header.PayloadType == 1)
@@ -124,7 +124,7 @@ namespace AirPlay.Listeners
                                     // type-5 payloads are not video on the type-0 cipher stream
                                     // (decrypting them yields garbage), and skipping them never
                                     // desyncs type-0. They are heartbeats/other; ignore them.
-                                    ProtocolDiag.Log($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
+                                    ProtocolDiag.LogVerbose($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
                                 }
                             }
                             catch (Exception e)
@@ -176,11 +176,11 @@ namespace AirPlay.Listeners
                 _nextDecryptCount = 16 - restlen;
             }
 
-            output = new byte[videoData.Length];
-            Array.Copy(videoData, 0, output, 0, videoData.Length);
-
-            // Release video data
-            videoData = null;
+            // Decryption is fully in-place, so the input buffer IS the decrypted output. The
+            // original code allocated a second ~86KB array here and copied into it every single
+            // frame — a large-object-heap allocation per frame, for nothing. Hand the same buffer
+            // straight back.
+            output = videoData;
         }
 
         private void InitAesCtrCipher(byte[] aesKey, byte[] ecdhShared, string streamConnectionId)
@@ -280,7 +280,7 @@ namespace AirPlay.Listeners
                 h264Data.Width = widthSource;
                 h264Data.Height = heightSource;
 
-                ProtocolDiag.Log($"ProcessVideo: emit frameType={h264Data.FrameType} nals={nalCount} len={h264Data.Length} {widthSource}x{heightSource}");
+                ProtocolDiag.LogVerbose($"ProcessVideo: emit frameType={h264Data.FrameType} nals={nalCount} len={h264Data.Length} {widthSource}x{heightSource}");
                 _receiver.OnData(h264Data);
             }
         }

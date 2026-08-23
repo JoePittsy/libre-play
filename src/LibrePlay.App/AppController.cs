@@ -133,6 +133,25 @@ namespace LibrePlay.App
         {
             Stats.Tick();
 
+            // Memory safety valve. The live set is tiny, but 60fps LOH-sized video buffers can
+            // out-run the GC and let the heap balloon transiently. If the managed heap climbs past
+            // a generous ceiling, force a compacting LOH collection. This only ever fires under a
+            // real burst (e.g. an orientation change), never in the steady-state present path, so
+            // it can't reintroduce frame latency. It is a hard backstop against the runaway growth
+            // that made the machine unusable — bytes, not just a hope the GC keeps up.
+            const long HeapValveBytes = 600L * 1024 * 1024;
+            if (GC.GetTotalMemory(false) > HeapValveBytes)
+            {
+                try
+                {
+                    System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                    GC.Collect(2, GCCollectionMode.Forced, blocking: false);
+                    Log.Info($"mem valve: heap exceeded {HeapValveBytes / 1048576}MB, forced LOH-compacting GC");
+                }
+                catch { }
+            }
+
             // Memory telemetry every ~10s so a long real session's growth curve is captured
             // (working set vs GC heap tells us managed-vs-native; correlate with state/frames).
             if (++_memTick % 10 == 0)
