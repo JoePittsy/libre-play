@@ -16,6 +16,7 @@ namespace LibrePlay.App.Settings
         public string PreferredAdapter { get; set; } = null; // adapter address string, or null = all
         public string DeviceName { get; set; } = "LibrePlay";
         public bool FirewallSetupDone { get; set; } = false;
+        public int RotationDegrees { get; set; } = 0; // 0/90/180/270
 
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LibrePlay");

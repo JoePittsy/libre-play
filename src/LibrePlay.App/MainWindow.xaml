@@ -34,6 +34,7 @@
         <!-- Toolbar -->
         <DockPanel Grid.Row="0" Grid.ColumnSpan="2" Background="#16161C" LastChildFill="False">
             <Button x:Name="BtnFullscreen" Content="Fullscreen (F11)" Click="OnFullscreen" Margin="8,6,6,6"/>
+            <Button x:Name="BtnRotate" Content="Rotate ⟳" Click="OnRotate" Margin="0,6,6,6"/>
             <CheckBox x:Name="ChkTop" Content="Always on top" Foreground="#D8D8E4"
                       VerticalAlignment="Center" Margin="4,0,12,0" Click="OnAlwaysOnTop"/>
             <Button x:Name="BtnDiag" Content="Diagnostics ▸" Click="OnToggleDiag" Margin="0,6,8,6"/>

@@ -224,6 +224,20 @@ namespace LibrePlay.App
             }
         }
 
+        private void OnRotate(object sender, RoutedEventArgs e)
+        {
+            _settings.RotationDegrees = (_settings.RotationDegrees + 90) % 360;
+            ApplyRotation();
+        }
+
+        private void ApplyRotation()
+        {
+            // LayoutTransform so the rotated image is measured and Stretch=Uniform still fits it.
+            VideoImage.LayoutTransform = _settings.RotationDegrees == 0
+                ? System.Windows.Media.Transform.Identity
+                : new System.Windows.Media.RotateTransform(_settings.RotationDegrees);
+        }
+
         private void OnAlwaysOnTop(object sender, RoutedEventArgs e)
         {
             Topmost = ChkTop.IsChecked == true;
@@ -248,6 +262,7 @@ namespace LibrePlay.App
             ChkTop.IsChecked = _settings.AlwaysOnTop;
             _diagVisible = _settings.DiagnosticsExpanded;
             DiagPanel.Visibility = _diagVisible ? Visibility.Visible : Visibility.Collapsed;
+            ApplyRotation();
         }
 
         private void OnClosing(object sender, System.ComponentModel.CancelEventArgs e)

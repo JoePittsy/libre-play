@@ -34,6 +34,7 @@ namespace LibrePlay.App.Video
         private static readonly Guid MF_MT_FRAME_RATE = new("c459a2e8-3d2c-4e44-b132-fee5156c7bb0");
         private static readonly Guid MF_MT_INTERLACE_MODE = new("e2724bb8-e676-4806-b4b2-a8d6efb44ccd");
         private static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
+        private static readonly Guid MF_MT_MINIMUM_DISPLAY_APERTURE = new("d7388766-18fe-48c6-a177-ee894867c8c4");
         private static readonly Guid CODECAPI_AVLowLatencyMode = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
 
         private const int MF_E_TRANSFORM_NEED_MORE_INPUT = unchecked((int)0xC00D6D72);
@@ -65,6 +66,7 @@ namespace LibrePlay.App.Video
         private IMFMediaBuffer _outBuffer;
         private bool _mftProvidesSamples;
         private int _width, _height, _stride;
+        private int _visibleW, _visibleH;
         private byte[] _bgra;
         private long _framesOut;
 
@@ -253,6 +255,24 @@ namespace LibrePlay.App.Video
                     _stride = _width;
                     try { _stride = (int)t.GetUInt32(MF_MT_DEFAULT_STRIDE); } catch { }
                     if (_stride <= 0) _stride = _width;
+
+                    // Coded size (_width) is padded up to a macroblock multiple (e.g. 888 -> 896);
+                    // the extra columns are uninitialised and show as a green edge. The real
+                    // display size is in the minimum-display-aperture blob (MFVideoArea:
+                    // OffsetX(4) OffsetY(4) cx(4) cy(4)). Crop to it.
+                    _visibleW = _width; _visibleH = _height;
+                    try
+                    {
+                        byte[] ap = t.GetBlob(MF_MT_MINIMUM_DISPLAY_APERTURE);
+                        if (ap != null && ap.Length >= 16)
+                        {
+                            int cx = BitConverter.ToInt32(ap, 8);
+                            int cy = BitConverter.ToInt32(ap, 12);
+                            if (cx > 0 && cx <= _width) _visibleW = cx;
+                            if (cy > 0 && cy <= _height) _visibleH = cy;
+                        }
+                    }
+                    catch { }
                     break;
                 }
             }
@@ -270,8 +290,8 @@ namespace LibrePlay.App.Video
                 _outSample.AddBuffer(_outBuffer);
             }
 
-            _bgra = new byte[_width * _height * 4];
-            Log.Info($"decoder output negotiated: {_width}x{_height} stride={_stride} providesSamples={_mftProvidesSamples}");
+            _bgra = new byte[_visibleW * _visibleH * 4];
+            Log.Info($"decoder output negotiated: coded {_width}x{_height} visible {_visibleW}x{_visibleH} stride={_stride} providesSamples={_mftProvidesSamples}");
         }
 
         private void EmitFrame(IMFSample sample)
@@ -292,21 +312,22 @@ namespace LibrePlay.App.Video
                 : 0;
 
             long n = ++_framesOut;
-            if (n <= 3 || n % 300 == 0) Log.Info($"decoded frame #{n} {_width}x{_height} ({latencyMs:F1} ms)");
-            FrameDecoded?.Invoke(_bgra, _width, _height, latencyMs);
+            if (n <= 3 || n % 300 == 0) Log.Info($"decoded frame #{n} {_visibleW}x{_visibleH} ({latencyMs:F1} ms)");
+            FrameDecoded?.Invoke(_bgra, _visibleW, _visibleH, latencyMs);
         }
 
         private unsafe void ConvertNv12ToBgra(IntPtr nv12, int len)
         {
-            int w = _width, h = _height, stride = _stride;
+            int w = _visibleW, h = _visibleH, stride = _stride, codedH = _height;
             if (w <= 0 || h <= 0 || stride < w) return;
 
             // NV12 layout: Y plane (stride*h) then interleaved UV plane (stride*(h/2)).
             // The UV plane starts right after the Y plane. Bounds-check every access against the
             // buffer the decoder actually gave us: a layout mismatch must drop a frame, never
             // read/write out of bounds (that would crash the process, as observed).
-            long yPlaneSize = (long)stride * h;
-            long needed = yPlaneSize + (long)stride * (h / 2);
+            // Plane sizes use the CODED height (padded); we only emit the visible w x h region.
+            long yPlaneSize = (long)stride * codedH;
+            long needed = yPlaneSize + (long)stride * (codedH / 2);
             byte* basePtr = (byte*)nv12;
             byte* uvPlane = basePtr + yPlaneSize;
             bool haveChroma = len >= needed;
@@ -316,7 +337,7 @@ namespace LibrePlay.App.Video
             fixed (byte* outPtr = outBuf)
             {
                 byte* op = outPtr;
-                int maxLen = len;
+                long maxLen = len;
                 Parallel.For(0, h, y =>
                 {
                     byte* yRow = basePtr + (long)y * stride;
@@ -324,19 +345,18 @@ namespace LibrePlay.App.Video
                     byte* dst = op + (long)y * w * 4;
                     for (int x = 0; x < w; x++)
                     {
-                        int Y = yRow[x] - 16;
+                        int Y = yRow[x];
                         int U = 0, V = 0;
                         if (haveChroma)
                         {
                             int uvx = x & ~1;
-                            // guard the last column of the last chroma row
-                            long uoff = (long)(y / 2) * stride + uvx;
-                            if (yPlaneSize + uoff + 1 < maxLen) { U = uvRow[uvx] - 128; V = uvRow[uvx + 1] - 128; }
+                            long uoff = yPlaneSize + (long)(y / 2) * stride + uvx;
+                            if (uoff + 1 < maxLen) { U = uvRow[uvx] - 128; V = uvRow[uvx + 1] - 128; }
                         }
-                        int y1 = 1192 * Y;                       // BT.709, limited range
-                        int r = (y1 + 1836 * V) >> 10;
-                        int g = (y1 - 218 * U - 547 * V) >> 10;
-                        int b = (y1 + 2163 * U) >> 10;
+                        // Full-range BT.709 (iOS mirrors full-range NV12): no 16/219 scaling.
+                        int r = Y + ((1613 * V) >> 10);                 // 1.5748
+                        int g = Y - ((192 * U) >> 10) - ((479 * V) >> 10); // 0.1873 / 0.4681
+                        int b = Y + ((1900 * U) >> 10);                 // 1.8556
                         dst[0] = (byte)(b < 0 ? 0 : b > 255 ? 255 : b);
                         dst[1] = (byte)(g < 0 ? 0 : g > 255 ? 255 : g);
                         dst[2] = (byte)(r < 0 ? 0 : r > 255 ? 255 : r);
