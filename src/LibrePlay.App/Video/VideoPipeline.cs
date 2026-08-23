@@ -127,6 +127,10 @@ namespace LibrePlay.App.Video
                     AutoPlay = true,
                 };
                 _player.CommandManager.IsEnabled = false;
+                // REQUIRED for frame-server mode: tell the player its presentation surface size.
+                // Without this the frame server stops raising VideoFrameAvailable after a few
+                // seconds (the exact stall we saw). Updated again when the real size is known.
+                _player.SetSurfaceSize(new Windows.Foundation.Size(_hintW, _hintH));
                 _player.VideoFrameAvailable += OnVideoFrameAvailable;
                 _player.MediaFailed += (s, e) => Log.Err($"MediaFailed: {e.Error} / {e.ErrorMessage} / {e.ExtendedErrorCode}");
                 _player.MediaOpened += (s, e) => Log.Info("MediaOpened");
@@ -278,6 +282,7 @@ namespace LibrePlay.App.Video
                 {
                     EnsureTextures(w, h);
                     EnsureBitmap(w, h);
+                    try { sender.SetSurfaceSize(new Windows.Foundation.Size(w, h)); } catch { }
                 }
                 if (_winrtSurface == null) return;
 
