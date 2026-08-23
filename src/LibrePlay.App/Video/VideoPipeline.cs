@@ -95,6 +95,11 @@ namespace LibrePlay.App.Video
             _hintW = hintWidth > 0 ? hintWidth : 1920;
             _hintH = hintHeight > 0 ? hintHeight : 1080;
 
+            // Fresh session: tear down any prior player/source and reset the presentation clock.
+            try { _player?.Dispose(); } catch { }
+            _player = null; _mss = null;
+            _clock.Reset(); _lastTs = TimeSpan.Zero; _sampleIndex = 0; _samplesEmitted = 0; _framesShown = 0;
+
             try
             {
                 var props = VideoEncodingProperties.CreateH264();
@@ -110,7 +115,7 @@ namespace LibrePlay.App.Video
                 _mss.CanSeek = false;
                 _mss.SampleRequested += OnSampleRequested;
                 _mss.Starting += (s, e) => { Log.Info("MSS Starting"); e.Request.SetActualStartPosition(TimeSpan.Zero); };
-                _mss.Closed += (s, e) => Log.Warn("MSS Closed: " + e.Request.Reason);
+                _mss.Closed += (s, e) => { Log.Warn("MSS Closed: " + e.Request.Reason); _running = false; };
 
                 _player = new WinRTMediaPlayer
                 {
@@ -218,14 +223,26 @@ namespace LibrePlay.App.Video
             EmitSample(request, data);
         }
 
+        private readonly System.Diagnostics.Stopwatch _clock = new System.Diagnostics.Stopwatch();
+        private TimeSpan _lastTs = TimeSpan.Zero;
+
         private void EmitSample(MediaStreamSourceSampleRequest request, H264Data data)
         {
             try
             {
                 IBuffer buffer = CryptographicBuffer.CreateFromByteArray(data.Data);
-                var ts = TimeSpan.FromTicks(_sampleIndex * TimeSpan.TicksPerSecond / 60);
+                // Real-time, monotonically increasing timestamps: the media timeline must track
+                // wall-clock arrival (the phone sends a variable ~30-60fps in bursts), otherwise
+                // the frame-server presentation clock outruns the content and stops raising
+                // VideoFrameAvailable after the initial burst (= "plays 1s then freezes").
+                if (!_clock.IsRunning) _clock.Start();
+                var ts = _clock.Elapsed;
+                if (ts <= _lastTs) ts = _lastTs + TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond / 2);
+                var dur = ts - _lastTs;
+                _lastTs = ts;
+
                 var sample = MediaStreamSample.CreateFromBuffer(buffer, ts);
-                sample.Duration = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
+                sample.Duration = dur > TimeSpan.Zero && dur < TimeSpan.FromMilliseconds(200) ? dur : TimeSpan.FromMilliseconds(16);
                 sample.KeyFrame = data.FrameType == 5;
                 _sampleIndex++;
                 long n = ++_samplesEmitted;
@@ -263,7 +280,7 @@ namespace LibrePlay.App.Video
                 double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                 _stats.OnFrameDecoded(ms);
                 long f = ++_framesShown;
-                if (f == 1 || f % 120 == 0) Log.Info($"frame shown #{f} {w}x{h} ({ms:F1} ms)");
+                if (f <= 3 || f % 60 == 0) Log.Info($"frame shown #{f} {w}x{h} ({ms:F1} ms) ts={_lastTs.TotalSeconds:F1}s");
             }
             catch (Exception ex)
             {
