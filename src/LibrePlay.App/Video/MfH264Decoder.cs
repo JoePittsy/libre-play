@@ -36,6 +36,7 @@ namespace LibrePlay.App.Video
         private static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
         private static readonly Guid MF_MT_MINIMUM_DISPLAY_APERTURE = new("d7388766-18fe-48c6-a177-ee894867c8c4");
         private static readonly Guid CODECAPI_AVLowLatencyMode = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
+        private static readonly Guid MF_SA_D3D11_AWARE = new("206b4fc8-fcf9-4c51-afe3-9764369e33a0");
 
         private const int MF_E_TRANSFORM_NEED_MORE_INPUT = unchecked((int)0xC00D6D72);
         private const int MF_E_TRANSFORM_STREAM_CHANGE = unchecked((int)0xC00D6D61);
@@ -69,6 +70,15 @@ namespace LibrePlay.App.Video
         private IMFSample _outSample;       // reused when the MFT does not provide samples
         private IMFMediaBuffer _outBuffer;
         private bool _mftProvidesSamples;
+        private IMFDXGIDeviceManager _dxgiManager;                 // DXVA hardware decode
+        private Vortice.Direct3D11.ID3D11Device _d3dDevice;
+        private Vortice.Direct3D11.ID3D11DeviceContext _d3dContext;
+        private bool _ownsD3dDevice;                               // false when sharing the converter's
+        private bool _sharedGpuDevice;                             // decoder + converter on one device
+        private long _texPathErrors;
+
+        /// <summary>True when the MFT decodes on the GPU (DXVA via D3D11).</summary>
+        public bool HardwareAccelerated { get; private set; }
         private int _width, _height, _stride;
         private int _visibleW, _visibleH;
         private byte[] _bgra;
@@ -77,6 +87,12 @@ namespace LibrePlay.App.Video
         /// <summary>(bgraPixels, width, height, latencyMs) — raised on the decode thread.</summary>
         public event Action<byte[], int, int, double> FrameDecoded;
 
+        /// <summary>Optional fully-GPU present path (decode thread): given the decoded NV12
+        /// texture, render it for display WITHOUT any CPU readback and return true. When it
+        /// returns true, <see cref="FrameDecoded"/> is NOT raised for that frame. Requires the
+        /// shared-device DXVA path; ignored otherwise.</summary>
+        public Func<Vortice.Direct3D11.ID3D11Texture2D, uint, int, int, int, int, double, bool> OnGpuFrame;
+
         /// <summary>Total frames the decoder produced (whether or not they were presented).</summary>
         public long FramesDecoded => _framesOut;
 
@@ -84,8 +100,9 @@ namespace LibrePlay.App.Video
         public GpuNv12Converter Gpu { get; set; }
         public bool UsingGpu { get; private set; }
 
-        public MfH264Decoder(int hintWidth, int hintHeight)
+        public MfH264Decoder(int hintWidth, int hintHeight, GpuNv12Converter gpu = null)
         {
+            Gpu = gpu;
             EnsureMfStartup();
 
             var clsid = CLSID_MSH264Decoder;
@@ -96,6 +113,11 @@ namespace LibrePlay.App.Video
 
             try { _mft.Attributes?.Set(CODECAPI_AVLowLatencyMode, 1u); }
             catch (Exception ex) { Log.Warn("low-latency mode not set: " + ex.Message); }
+
+            // DXVA hardware decode. Without a D3D device manager the MS H.264 MFT decodes in
+            // SOFTWARE — measured 25-155ms/frame on real sessions, which cannot keep up with a
+            // 60fps game, so latency accumulated without bound. Must be set BEFORE the types.
+            TryEnableHardwareDecode();
 
             // Input type: H.264 Annex-B elementary stream (the MS decoder takes start-code
             // format with in-band SPS/PPS when subtype is H264).
@@ -116,7 +138,63 @@ namespace LibrePlay.App.Video
 
             _thread = new Thread(DecodeLoop) { IsBackground = true, Name = "MfH264Decode" };
             _thread.Start();
-            Log.Info($"MF H.264 decoder created (hint {hintWidth}x{hintHeight})");
+            Log.Info($"MF H.264 decoder created (hint {hintWidth}x{hintHeight}, " +
+                     $"{(HardwareAccelerated ? (_sharedGpuDevice ? "DXVA hardware, zero-copy convert" : "DXVA hardware") : "software")})");
+        }
+
+        /// <summary>Attach a D3D11 device manager so the MFT uses the GPU's fixed-function H.264
+        /// decoder (DXVA). Any failure leaves the decoder in its software mode.</summary>
+        private void TryEnableHardwareDecode()
+        {
+            try
+            {
+                uint aware = 0;
+                try { aware = _mft.Attributes?.GetUInt32(MF_SA_D3D11_AWARE) ?? 0; } catch { }
+                if (aware == 0)
+                {
+                    Log.Info("H.264 MFT is not D3D11-aware; software decode");
+                    return;
+                }
+
+                // Prefer the converter's device: with decoder and video processor on ONE device,
+                // decoded NV12 textures feed the converter directly (zero-copy) instead of a
+                // GPU→CPU readback + re-upload per frame (~8-12ms — the difference between ~50
+                // and 60fps at 1080p).
+                if (Gpu != null && Gpu.Available && Gpu.Device != null)
+                {
+                    _d3dDevice = Gpu.Device;
+                    _ownsD3dDevice = false;
+                    _sharedGpuDevice = true;
+                }
+                else
+                {
+                    var levels = new[] { Vortice.Direct3D.FeatureLevel.Level_11_1, Vortice.Direct3D.FeatureLevel.Level_11_0 };
+                    Vortice.Direct3D11.D3D11.D3D11CreateDevice(null, Vortice.Direct3D.DriverType.Hardware,
+                        Vortice.Direct3D11.DeviceCreationFlags.VideoSupport | Vortice.Direct3D11.DeviceCreationFlags.BgraSupport,
+                        levels, out _d3dDevice, out _d3dContext).CheckError();
+                    _ownsD3dDevice = true;
+                    // The MFT touches the device from its own threads; without this D3D corrupts
+                    // state. (The converter's device already has it set.)
+                    using (var mt = _d3dDevice.QueryInterface<Vortice.Direct3D11.ID3D11Multithread>())
+                        mt.SetMultithreadProtected(true);
+                }
+
+                _dxgiManager = MediaFactory.MFCreateDXGIDeviceManager();
+                _dxgiManager.ResetDevice(_d3dDevice).CheckError();
+                _mft.ProcessMessage(TMessageType.MessageSetD3DManager,
+                    new UIntPtr((ulong)_dxgiManager.NativePointer.ToInt64()));
+                HardwareAccelerated = true;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("DXVA hardware decode unavailable, falling back to software: " + ex.Message);
+                _dxgiManager?.Dispose(); _dxgiManager = null;
+                _d3dContext?.Dispose(); _d3dContext = null;
+                if (_ownsD3dDevice) _d3dDevice?.Dispose();
+                _d3dDevice = null;
+                _sharedGpuDevice = false;
+                HardwareAccelerated = false;
+            }
         }
 
         /// <summary>Create + configure + destroy a decoder to prove the stack is available.</summary>
@@ -314,14 +392,16 @@ namespace LibrePlay.App.Video
 
             long n = ++_framesOut;
 
-            // LOW-LATENCY: colour-convert + present only the freshest frame. If more input is
-            // already queued (we're behind), this decoded frame is about to be superseded — drop
-            // it before the expensive convert. A frame-rate floor still forces a present every
-            // ~40ms under sustained load so the picture keeps moving. The decoder already used
-            // this frame as a reference, so dropping its RGB output never breaks the H.264 chain.
+            // Load-shed valve: skip the colour-convert + present ONLY under a real backlog. With
+            // DXVA decode the input queue flickers 0↔1 at 60fps (a frame arrives while the last
+            // one converts), so the old "skip if ANYTHING is queued" rule fired constantly and
+            // throttled presentation to ~25fps — visible judder with zero actual lag. q >= 2 means
+            // we are genuinely falling behind; then shed to ~30fps until the queue drains. The
+            // decoder already used this frame as a reference, so dropping its RGB output never
+            // breaks the H.264 chain.
             double sincePresentMs = (nowTicks - _lastPresentTicks) / (double)TimeSpan.TicksPerMillisecond;
-            bool behind = _input.Count > 0;
-            if (behind && sincePresentMs < 40)
+            bool behind = _input.Count >= 2;
+            if (behind && sincePresentMs < 33)
             {
                 _framesSkipped++;
                 if (n <= 3 || n % 300 == 0) Log.Info($"decoded #{n} decode-only {decodeMs:F1}ms; skipped present (behind, q={_input.Count})");
@@ -330,18 +410,54 @@ namespace LibrePlay.App.Video
             _lastPresentTicks = nowTicks;
 
             long tConv = _clock.Elapsed.Ticks;
-            using (var buf = sample.ConvertToContiguousBuffer())
+            bool converted = false;
+
+            // Zero-copy: decoder and converter share a device, so hand the decoded NV12 texture
+            // (an array slice in the MFT's sample pool) straight to the video processor.
+            if (_sharedGpuDevice && Gpu != null && Gpu.Available)
             {
+                try
+                {
+                    using var mb = sample.GetBufferByIndex(0);
+                    using var dxgi = mb.QueryInterface<IMFDXGIBuffer>();
+                    IntPtr texPtr = dxgi.GetResource(typeof(Vortice.Direct3D11.ID3D11Texture2D).GUID);
+                    using var tex = new Vortice.Direct3D11.ID3D11Texture2D(texPtr);
+
+                    // Preferred: fully-GPU display (D3DImage) — pixels never touch the CPU.
+                    var gpuPresent = OnGpuFrame;
+                    if (gpuPresent != null &&
+                        gpuPresent(tex, dxgi.SubresourceIndex, _width, _height, _visibleW, _visibleH, decodeMs))
+                    {
+                        UsingGpu = true;
+                        double gconvMs = (_clock.Elapsed.Ticks - tConv) / (double)TimeSpan.TicksPerMillisecond;
+                        if (n <= 3 || n % 300 == 0)
+                            Log.Info($"presented #{n} {_visibleW}x{_visibleH} decode={decodeMs:F1}ms convert={gconvMs:F1}ms (GPU direct) q={_input.Count} skipped={_framesSkipped}");
+                        return;
+                    }
+
+                    converted = Gpu.ConvertDecodedTexture(tex, dxgi.SubresourceIndex,
+                        _width, _height, _visibleW, _visibleH, _bgra);
+                }
+                catch (Exception ex)
+                {
+                    if (_texPathErrors++ == 0)
+                        Log.Warn("zero-copy texture convert unavailable, using buffer readback: " + ex.Message);
+                }
+            }
+
+            if (!converted)
+            {
+                using var buf = sample.ConvertToContiguousBuffer();
                 buf.Lock(out IntPtr data, out _, out int len);
                 try
                 {
-                    bool gpu = Gpu != null && Gpu.Available &&
-                               Gpu.Convert(data, len, _width, _height, _stride, _visibleW, _visibleH, _bgra);
-                    UsingGpu = gpu;
-                    if (!gpu) ConvertNv12ToBgra(data, len);
+                    converted = Gpu != null && Gpu.Available &&
+                                Gpu.Convert(data, len, _width, _height, _stride, _visibleW, _visibleH, _bgra);
+                    if (!converted) ConvertNv12ToBgra(data, len);
                 }
                 finally { buf.Unlock(); }
             }
+            UsingGpu = converted;
             double convMs = (_clock.Elapsed.Ticks - tConv) / (double)TimeSpan.TicksPerMillisecond;
 
             if (n <= 3 || n % 300 == 0)
@@ -411,6 +527,9 @@ namespace LibrePlay.App.Video
             _outSample?.Dispose();
             _outBuffer?.Dispose();
             _mft?.Dispose();
+            _dxgiManager?.Dispose();
+            _d3dContext?.Dispose();
+            if (_ownsD3dDevice) _d3dDevice?.Dispose();   // shared device belongs to the converter
             _input.Dispose();
         }
     }

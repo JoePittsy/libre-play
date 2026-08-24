@@ -66,6 +66,10 @@ namespace AirPlay.Listeners
         private StreamingListener _activeStreaming;
         private CancellationToken _listenerToken = CancellationToken.None;
 
+        /// <summary>True while a mirroring data connection (AirPlay port) is alive. iOS pauses
+        /// frame delivery on a static screen, so "no frames" is NOT "disconnected" — this is.</summary>
+        public bool MirroringClientConnected => _activeMirroring?.HasActiveClients == true;
+
         /// <summary>Path to native fdk-aac (libfdk-aac-2.dll) for decoding mirroring audio.</summary>
         public string AacLibraryPath { get; set; }
 
@@ -139,8 +143,16 @@ namespace AirPlay.Listeners
             // Step 1: {method, user} -> {pk:B, salt}
             if (plist.Contains("method") && !plist.Contains("pk"))
             {
+                // The SRP identity I is the client's device id from the `user` field — it goes
+                // into both x (so the verifier) and M1, so ignoring it guarantees WRONG PIN.
+                var user = plist.Contains("user") ? plist["user"] as string : null;
+                if (!string.IsNullOrEmpty(user) && user != srp.Username)
+                {
+                    srp = new LegacySrpPairing(srp.Pin, user);
+                    _pinPairings[sessionId] = srp;
+                }
                 byte[] B = srp.GenerateB();
-                ProtocolDiag.Log($"pair-setup-pin step1: sent B+salt (session {sessionId})");
+                ProtocolDiag.Log($"pair-setup-pin step1: sent B+salt (session {sessionId}, user {user ?? "(none)"})");
                 await WritePlist(new Dictionary<string, object> { { "pk", B }, { "salt", srp.Salt } });
                 return;
             }
@@ -157,9 +169,11 @@ namespace AirPlay.Listeners
                 }
                 else
                 {
-                    // Wrong PIN. 470 is AirPlay's "authentication failed".
-                    response.StatusCode = StatusCode.UNAUTHORIZED;
-                    _pinPairings.TryRemove(sessionId, out _);
+                    // Wrong PIN. 470 is AirPlay's "authentication failed". Keep the pairing (and
+                    // the displayed PIN) alive: iOS retries by re-sending step 1 on a fresh
+                    // connection WITHOUT another pair-pin-start, so dropping it here made every
+                    // retry die with "no prior pair-pin-start".
+                    response.StatusCode = StatusCode.AUTHREQUIRED;
                     ProtocolDiag.Log($"pair-setup-pin step2: WRONG PIN, rejected (session {sessionId})");
                 }
                 return;
@@ -171,9 +185,13 @@ namespace AirPlay.Listeners
                 srp.DeriveGcmKeys(out byte[] key, out byte[] iv);
                 try
                 {
-                    var clientEd = LegacySrpPairing.GcmDecrypt(key, iv, (byte[])plist["epk"], (byte[])plist["authTag"]);
+                    // The client encrypts its epk under IV+1 and expects our reply under IV+2
+                    // (UxPlay's "previously undocumented additional nonce").
+                    var iv1 = LegacySrpPairing.IncrementIv(iv);
+                    var iv2 = LegacySrpPairing.IncrementIv(iv1);
+                    var clientEd = LegacySrpPairing.GcmDecrypt(key, iv1, (byte[])plist["epk"], (byte[])plist["authTag"]);
                     session.EdTheirs = clientEd;   // client's long-term Ed25519 public key
-                    var (cipher, tag) = LegacySrpPairing.GcmEncrypt(key, LegacySrpPairing.IncrementIv(iv), _publicKey);
+                    var (cipher, tag) = LegacySrpPairing.GcmEncrypt(key, iv2, _publicKey);
                     session.PairVerified = true;   // PIN proved the peer; pair-verify still runs per session
                     ProtocolDiag.Log($"pair-setup-pin step3: keys exchanged, pairing complete (session {sessionId})");
                     await WritePlist(new Dictionary<string, object> { { "epk", cipher }, { "authTag", tag } });
@@ -707,6 +725,10 @@ namespace AirPlay.Listeners
                             // Stop mirroring session
                             await session.MirroringListener.StopAsync();
                             if (_activeMirroring == session.MirroringListener) _activeMirroring = null;
+                            // Clear it on the session too, or a re-SETUP on the same RTSP session
+                            // is skipped by the `MirroringListener == null` guard and mirroring
+                            // never restarts (black screen until iOS gives up).
+                            session.MirroringListener = null;
                             // Free the port, then bring the AirPlay-video control listener back so
                             // a subsequent "AirPlay just this video" can bind the AirPlay port.
                             await Task.Delay(50).ConfigureAwait(false);

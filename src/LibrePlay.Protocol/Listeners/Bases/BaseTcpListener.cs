@@ -48,6 +48,9 @@ namespace AirPlay.Listeners
             return Task.CompletedTask;
         }
 
+        /// <summary>True while at least one client connection handler is running.</summary>
+        public bool HasActiveClients => !_connections.IsEmpty;
+
         public virtual Task OnDataReceivedAsync(Request request, Response response, CancellationToken cancellationToken)
         {
             return Task.CompletedTask;
@@ -100,9 +103,10 @@ namespace AirPlay.Listeners
 
         private async Task HandleClientAsync(TcpClient client, CancellationToken cancellationToken)
         {
+            string remoteEndpoint = null;
             try
             {
-                var remoteEndpoint = client.Client.RemoteEndPoint.ToString();
+                remoteEndpoint = client.Client.RemoteEndPoint.ToString();
                 var stream = client.GetStream();
                 ProtocolDiag.Log($"[port {_port}] client connected: {remoteEndpoint}");
 
@@ -121,12 +125,16 @@ namespace AirPlay.Listeners
                 }
 
                 ProtocolDiag.Log($"[port {_port}] client disconnected: {remoteEndpoint}");
-
-                _connections.Remove(remoteEndpoint, out _);
             }
             catch (System.Exception ex)
             {
                 ProtocolDiag.Log($"[port {_port}] client handler error: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                // Always drop the tracking entry — an error path that skipped this left
+                // HasActiveClients stuck true after the client was long gone.
+                if (remoteEndpoint != null) _connections.Remove(remoteEndpoint, out _);
             }
         }
 

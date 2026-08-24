@@ -33,7 +33,7 @@ namespace LibrePlay.Tests
         public void FullPinExchange_RoundTrips()
         {
             const string pin = "3987";
-            const string user = "Pair-Setup";
+            const string user = "366B4165DD64AD3A";   // iOS sends its device id as the SRP identity
             var salt = RandomNumberGenerator.GetBytes(16);
 
             // Server side (device under test).
@@ -54,19 +54,26 @@ namespace LibrePlay.Tests
             Assert.Equal(key, clientKey);
             Assert.Equal(iv, clientIv);
 
+            // iOS encrypts its epk under IV+1; the receiver replies under IV+2 (as the listener does).
+            var iv1 = LegacySrpPairing.IncrementIv(iv);
+            var iv2 = LegacySrpPairing.IncrementIv(iv1);
             var edPub = RandomNumberGenerator.GetBytes(32);
-            var (cipher, tag) = LegacySrpPairing.GcmEncrypt(key, iv, edPub);
-            byte[] round = LegacySrpPairing.GcmDecrypt(clientKey, clientIv, cipher, tag);
+            var (cipher, tag) = LegacySrpPairing.GcmEncrypt(clientKey, LegacySrpPairing.IncrementIv(clientIv), edPub);
+            byte[] round = LegacySrpPairing.GcmDecrypt(key, iv1, cipher, tag);
             Assert.Equal(edPub, round);
+            var (replyCipher, replyTag) = LegacySrpPairing.GcmEncrypt(key, iv2, edPub);
+            byte[] replyRound = LegacySrpPairing.GcmDecrypt(clientKey,
+                LegacySrpPairing.IncrementIv(LegacySrpPairing.IncrementIv(clientIv)), replyCipher, replyTag);
+            Assert.Equal(edPub, replyRound);
         }
 
         [Fact]
         public void WrongPin_IsRejected()
         {
             var salt = RandomNumberGenerator.GetBytes(16);
-            var server = new LegacySrpPairing("1234", "Pair-Setup", salt);
+            var server = new LegacySrpPairing("1234", "366B4165DD64AD3A", salt);
             byte[] B = server.GenerateB();
-            var attacker = new SyntheticSrpClient("9999", "Pair-Setup", salt);  // wrong PIN
+            var attacker = new SyntheticSrpClient("9999", "366B4165DD64AD3A", salt);  // wrong PIN
             byte[] A = attacker.GenerateA();
             byte[] m1 = attacker.ComputeClientProof(A, B);
             Assert.False(server.VerifyClientProof(A, m1, out _), "server accepted a wrong PIN");
@@ -100,15 +107,16 @@ namespace LibrePlay.Tests
                 BigInteger bx = BigInteger.ModPow(g, x, N);
                 BigInteger baseVal = (((_B - k * bx) % N) + N) % N;
                 BigInteger S = BigInteger.ModPow(baseVal, _a + u * x, N);
-                byte[] sPad = Pad(S);
-                _K = Concat(H(sPad, new byte[] {0,0,0,0}), H(sPad, new byte[] {0,0,0,1}));
-                byte[] hN = H(Pad(N)), hg = H(Pad(g)); var hNg = new byte[hN.Length];
+                // Apple: K from MINIMAL-length S; M1/M2 use minimal N/g/A/B (H(g) = SHA1(0x02)).
+                byte[] sMin = Min(S);
+                _K = Concat(H(sMin, new byte[] {0,0,0,0}), H(sMin, new byte[] {0,0,0,1}));
+                byte[] hN = H(Min(N)), hg = H(Min(g)); var hNg = new byte[hN.Length];
                 for (int i = 0; i < hN.Length; i++) hNg[i] = (byte)(hN[i] ^ hg[i]);
-                return H(hNg, H(System.Text.Encoding.ASCII.GetBytes(_user)), _salt, Pad(_A), Pad(_B), _K);
+                return H(hNg, H(System.Text.Encoding.ASCII.GetBytes(_user)), _salt, Min(_A), Min(_B), _K);
             }
 
             public bool VerifyServerProof(byte[] A, byte[] m1, byte[] m2) =>
-                Cmp(H(Pad(_A), m1, _K), m2);
+                Cmp(H(Min(_A), m1, _K), m2);
 
             public byte[] DeriveGcmKey(out byte[] iv)
             {
@@ -124,6 +132,7 @@ namespace LibrePlay.Tests
                 return FromBytes(b);
             }
             private static BigInteger FromBytes(byte[] be) => new BigInteger(be, true, true);
+            private static byte[] Min(BigInteger v) => v.ToByteArray(true, true);
             private static byte[] Pad(BigInteger v){var r=v.ToByteArray(true,true); if(r.Length==PadLen)return r; var p=new byte[PadLen]; Array.Copy(r,0,p,PadLen-r.Length,r.Length); return p;}
             private static byte[] H(params byte[][] parts){using var s=SHA1.Create();foreach(var p in parts)s.TransformBlock(p,0,p.Length,null,0);s.TransformFinalBlock(Array.Empty<byte>(),0,0);return s.Hash;}
             private static byte[] Sha512Prefix(string label, byte[] k, int take){using var s=SHA512.Create();var l=System.Text.Encoding.ASCII.GetBytes(label);s.TransformBlock(l,0,l.Length,null,0);s.TransformBlock(k,0,k.Length,null,0);s.TransformFinalBlock(Array.Empty<byte>(),0,0);var o=new byte[take];Array.Copy(s.Hash,o,take);return o;}

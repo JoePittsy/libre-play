@@ -8,6 +8,8 @@ namespace AirPlay.Models.Enums
         BADREQUEST = 400,
         UNAUTHORIZED = 401,
         FORBIDDEN = 403,
+        /// <summary>AirPlay's "pairing authentication failed" (wrong PIN).</summary>
+        AUTHREQUIRED = 470,
         INTERNALSERVERERROR = 500
     }
 }

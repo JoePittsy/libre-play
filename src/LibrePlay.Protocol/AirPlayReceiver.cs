@@ -68,8 +68,11 @@ namespace AirPlay
         public void SetDisplaySize(int width, int height)
         {
             if (width < 320 || height < 320) return;
-            _airTunesListener.DisplayWidth = width;
-            _airTunesListener.DisplayHeight = height;
+            // Round to multiples of 16: iOS encodes at (near) the advertised size, and a
+            // non-macroblock-aligned width knocks DXVA decoders off their fast path
+            // (measured: 500-wide → 45-137ms/frame software-ish decode; 888/1920 → 10-35ms).
+            _airTunesListener.DisplayWidth = width & ~15;
+            _airTunesListener.DisplayHeight = height & ~15;
         }
 
         /// <summary>Require a PIN to pair (legacy SRP). Changes the advertised flags, so callers
@@ -88,6 +91,10 @@ namespace AirPlay
         }
         public ushort AirPlayPort => _airPlayPort;
         public ushort AirTunesPort => _airTunesPort;
+
+        /// <summary>True while the mirroring data connection is alive. Distinguishes "the phone
+        /// paused frames (static screen)" from "the phone is gone".</summary>
+        public bool MirroringClientConnected => _airTunesListener?.MirroringClientConnected == true;
 
         public AirPlayReceiver(AirPlayReceiverConfig config, ILogger logger = null)
         {

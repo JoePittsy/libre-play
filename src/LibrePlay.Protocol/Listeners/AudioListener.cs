@@ -36,6 +36,7 @@ namespace AirPlay.Listeners
         private readonly string _aacLibPath;
         private readonly object _audioLock = new object();
         private int _cErrors, _dErrors;
+        private long _cPackets, _dPackets;
 
         // How many packets may queue behind a missing head before we give up waiting for its
         // resend and skip the gap. Small = low latency + keeps flowing through loss (good for
@@ -97,6 +98,10 @@ namespace AirPlay.Listeners
                 catch (ObjectDisposedException) { break; }
                 catch (SocketException) { if (++_cErrors > 50) break; Thread.Sleep(2); continue; }
 
+                long cPktNum = ++_cPackets;
+                if (cPktNum <= 8 || cPktNum % 1000 == 0)
+                    ProtocolDiag.Log($"raop ctrl pkt#{cPktNum}: len={cret} type=0x{packet[1] & ~0x80:X2}");
+
                 var mem = new MemoryStream(packet);
                 using (var reader = new BinaryReader(mem))
                 {
@@ -136,11 +141,13 @@ namespace AirPlay.Listeners
                     }
                     else
                     {
-                        Console.WriteLine("Unknown packet");
+                        // Only visible in the rolling log, not the (windowless) console.
+                        if (cPktNum <= 8 || cPktNum % 1000 == 0)
+                            ProtocolDiag.Log($"raop ctrl pkt#{cPktNum}: unknown type 0x{type_c:X2} len={cret}");
                     }
                 }
-
-                Array.Fill<byte>(packet, 0);
+                // Buffer reused; Receive overwrites the region it reports. (The old per-packet
+                // 50KB Array.Fill was a pointless cache-thrashing memset.)
             } while (!cancellationToken.IsCancellationRequested);
 
             Console.WriteLine("Closing audio control socket..");
@@ -178,21 +185,26 @@ namespace AirPlay.Listeners
 
                 // RTP payload type
                 int type_d = packet[1] & ~0x80;
+                long pktNum = ++_dPackets;
 
-                if (packet.Length >= 12)
+                // NB: check the RECEIVED length, not packet.Length (the reusable 50KB buffer,
+                // which is always >= 12 — runts used to count as received and queue nothing,
+                // which made 'received=N delivered=0' undiagnosable).
+                if (dret >= 12)
                 {
                     System.Threading.Interlocked.Increment(ref _audioReceived);
                     bool no_resend = false;
                     byte[] audiobuf;
                     int audiobuflen = 0;
                     uint timestamp = 0;
+                    int queued;
                     var pcmOut = new System.Collections.Generic.List<PcmData>();
 
                     // Shared cipher/buffer/decoder — serialize against the control-socket thread.
                     lock (_audioLock)
                     {
                         InitAesCbcCipher(session.DecryptedAesKey, session.EcdhShared, session.AesIv);
-                        RaopBufferQueue(_raopBuffer, packet, (ushort)dret, session);
+                        queued = RaopBufferQueue(_raopBuffer, packet, (ushort)dret, session);
 
                         // Hard cap on frames dequeued per packet. One packet can only ever release
                         // a handful of buffered frames; a real buffer holds at most RAOP_BUFFER_LENGTH.
@@ -216,11 +228,22 @@ namespace AirPlay.Listeners
                             RaopBufferHandleResends(_raopBuffer, _cSocket, _controlSequenceNumber);
                     }
 
+                    if (pktNum <= 8 || pktNum % 1000 == 0)
+                        ProtocolDiag.Log($"raop data pkt#{pktNum}: len={dret} type=0x{type_d:X2} " +
+                            $"seq={(packet[2] << 8) | packet[3]} queue={queued} pcmOut={pcmOut.Count} " +
+                            $"first={_raopBuffer.FirstSeqNum} last={_raopBuffer.LastSeqNum} empty={_raopBuffer.IsEmpty}");
+
                     // Deliver PCM outside the lock.
                     foreach (var pcm in pcmOut) _receiver.OnPCMData(pcm);
                 }
+                else if (pktNum <= 8 || pktNum % 1000 == 0)
+                {
+                    ProtocolDiag.Log($"raop data pkt#{pktNum}: runt len={dret} type=0x{type_d:X2} (ignored)");
+                }
 
-                packet = new byte[RAOP_PACKET_LENGTH];
+                // The packet buffer is REUSED: RaopBufferQueue copies everything it keeps (into
+                // `raw` and the entry's AudioBuffer). Allocating 50KB per packet here was ~14MB/s
+                // of garbage at mirroring rates — the GC churn showed up as video frame hitches.
             } while (!cancellationToken.IsCancellationRequested);
 
             Console.WriteLine("Closing audio data socket..");

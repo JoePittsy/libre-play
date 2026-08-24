@@ -14,25 +14,26 @@ namespace AirPlay.Crypto
     /// AirPlay-1 password flow that iOS also drives for screen mirroring when the receiver
     /// advertises pw=true.
     ///
-    /// Apple's variant of SRP6a (documented by openairplay / UxPlay / pyatv / shairport-sync):
+    /// Apple's variant of SRP6a, matched byte-for-byte against two device-verified
+    /// implementations (UxPlay lib/srp.c server, pair_ap pair_fruit.c client):
     ///   group   = RFC 5054 2048-bit, g = 2
     ///   hash    = SHA-1
-    ///   I       = "Pair-Setup", P = the PIN shown on the receiver
+    ///   I       = the client's `user` value from step 1 (its device id), P = the displayed PIN
     ///   x       = SHA1(s | SHA1(I | ":" | P))
     ///   v       = g^x mod N
-    ///   k       = SHA1(N | PAD(g))
+    ///   k       = SHA1(PAD(N) | PAD(g))                                   (padded — RFC 5054 style)
     ///   B       = (k*v + g^b) mod N
-    ///   u       = SHA1(PAD(A) | PAD(B))
+    ///   u       = SHA1(PAD(A) | PAD(B))                                   (padded)
     ///   S       = (A * v^u)^b mod N
-    ///   K       = SHA1(PAD(S) | {0,0,0,0}) | SHA1(PAD(S) | {0,0,0,1})     (Apple-specific, 40B)
-    ///   M1      = SHA1((SHA1(N) XOR SHA1(g)) | SHA1(I) | s | PAD(A) | PAD(B) | K)
-    ///   M2      = SHA1(PAD(A) | M1 | K)
+    ///   K       = SHA1(S | {0,0,0,0}) | SHA1(S | {0,0,0,1})               (Apple 40B interleave,
+    ///                                                                      S minimal-length)
+    ///   M1      = SHA1((SHA1(N) XOR SHA1(g)) | SHA1(I) | s | A | B | K)   (N, g, A, B ALL
+    ///                                                                      minimal-length — g is
+    ///                                                                      the single byte 0x02)
+    ///   M2      = SHA1(A | M1 | K)                                        (A minimal-length)
     /// then the Ed25519 keys are exchanged AES-GCM-encrypted under keys derived from K.
-    ///
-    /// UNVERIFIED against a real iPhone (no device / no capture during the build). The SRP core is
-    /// checked against an RFC 5054 known-answer vector and the whole flow round-trips against a
-    /// synthetic client in the self-test, but Apple-wire acceptance is a device-only fact. Kept
-    /// strictly opt-in so it can never disturb the proven transient-pairing path.
+    /// The mix of padded (k, u) and minimal-length (K, M1, M2) serialisations is Apple's, not
+    /// ours — an earlier draft padded everything uniformly and real iPhones rejected the proof.
     /// </summary>
     public sealed class LegacySrpPairing
     {
@@ -92,17 +93,18 @@ namespace AirPlay.Crypto
 
             BigInteger u = FromBytes(Sha1(Pad(A), Pad(_B)));
             BigInteger S = BigInteger.ModPow(A * BigInteger.ModPow(_v, u, N) % N, _b, N);
-            byte[] sPad = Pad(S);
-            _K = Concat(Sha1(sPad, new byte[] { 0, 0, 0, 0 }), Sha1(sPad, new byte[] { 0, 0, 0, 1 }));
+            byte[] sMin = Min(S);
+            _K = Concat(Sha1(sMin, new byte[] { 0, 0, 0, 0 }), Sha1(sMin, new byte[] { 0, 0, 0, 1 }));
 
-            byte[] hN = Sha1(Pad(N));
-            byte[] hg = Sha1(Pad(g));
+            // M1/M2 use MINIMAL-length serialisations (csrp's bn2bin): H(g) is SHA1(0x02).
+            byte[] hN = Sha1(Min(N));
+            byte[] hg = Sha1(Min(g));
             byte[] hNg = new byte[hN.Length];
             for (int i = 0; i < hN.Length; i++) hNg[i] = (byte)(hN[i] ^ hg[i]);
-            byte[] expectedM1 = Sha1(hNg, Sha1(Encoding.ASCII.GetBytes(Username)), _salt, Pad(A), Pad(_B), _K);
+            byte[] expectedM1 = Sha1(hNg, Sha1(Encoding.ASCII.GetBytes(Username)), _salt, Min(A), Min(_B), _K);
 
             if (!FixedEquals(expectedM1, clientM1)) return false;
-            serverM2 = Sha1(Pad(A), expectedM1, _K);
+            serverM2 = Sha1(Min(A), expectedM1, _K);
             return true;
         }
 
@@ -154,11 +156,13 @@ namespace AirPlay.Crypto
             return (cipher, tag);
         }
 
-        /// <summary>IV := IV + 1 (big-endian, at the trailing byte) between the two GCM messages.</summary>
+        /// <summary>Increment ONLY the last byte of the IV, wrapping within that byte and never
+        /// carrying (Apple's `iv[15]++`, per UxPlay/pair_ap — the client encrypts its epk with
+        /// IV+1 and expects our reply under IV+2).</summary>
         public static byte[] IncrementIv(byte[] iv)
         {
             var next = (byte[])iv.Clone();
-            for (int i = next.Length - 1; i >= 0; i--) { if (++next[i] != 0) break; }
+            next[next.Length - 1]++;
             return next;
         }
 
@@ -204,6 +208,10 @@ namespace AirPlay.Crypto
         // Big-endian, unsigned <-> BigInteger.
         private static BigInteger FromBytes(byte[] be) =>
             new BigInteger(be, isUnsigned: true, isBigEndian: true);
+
+        /// <summary>Minimal-length big-endian serialisation (csrp bn2bin: no leading zeros).</summary>
+        private static byte[] Min(BigInteger v) =>
+            v.ToByteArray(isUnsigned: true, isBigEndian: true);
 
         private static byte[] Pad(BigInteger v)
         {

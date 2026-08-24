@@ -92,10 +92,12 @@ namespace LibrePlay.App.Audio
         {
             try
             {
-                var settings = new AudioGraphSettings(Windows.Media.Render.AudioRenderCategory.Media)
-                {
-                    QuantumSizeSelectionMode = QuantumSizeSelectionMode.LowestLatency,
-                };
+                // Default quantum (~10ms @ 44.1kHz), NOT LowestLatency (~2ms): each quantum
+                // allocates a WinRT AudioFrame + COM buffer wrappers, whose native memory
+                // pressure induces gen2 GCs. At 500 quanta/s that meant ~2 forced full
+                // collections per second — measurable video frame hitches — for a latency win
+                // that's noise next to the ~120ms live-edge buffer.
+                var settings = new AudioGraphSettings(Windows.Media.Render.AudioRenderCategory.Media);
                 var result = await AudioGraph.CreateAsync(settings);
                 if (result.Status != AudioGraphCreationStatus.Success)
                 {

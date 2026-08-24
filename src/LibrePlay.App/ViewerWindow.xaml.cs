@@ -52,16 +52,68 @@ namespace LibrePlay.App
 
             if (!double.IsNaN(_settings.ViewerLeft)) Left = _settings.ViewerLeft;
             if (!double.IsNaN(_settings.ViewerTop)) Top = _settings.ViewerTop;
+
+            // Overlay popup lifecycle. The overlay lives in a Popup because WPF cannot draw over
+            // the swapchain HWND; the popup is its own window and floats above it. Hover opens it;
+            // a short grace timer closes it (mouse moving onto the popup's own HWND fires the
+            // window's MouseLeave, so an instant close would flicker).
+            _overlayClose = new System.Windows.Threading.DispatcherTimer
+            { Interval = TimeSpan.FromMilliseconds(450) };
+            _overlayClose.Tick += (s, e) =>
+            {
+                _overlayClose.Stop();
+                if (!IsMouseOver && !OverlayLayer.IsMouseOver) OverlayPopup.IsOpen = false;
+            };
+            MouseEnter += (s, e) => { _overlayClose.Stop(); if (IsVisible) { RepositionOverlay(); OverlayPopup.IsOpen = true; } };
+            MouseLeave += (s, e) => _overlayClose.Start();
+            OverlayLayer.MouseEnter += (s, e) => _overlayClose.Stop();
+            OverlayLayer.MouseLeave += (s, e) => _overlayClose.Start();
+            // A Popup does not follow its owner; recompute its screen position on move/resize.
+            LocationChanged += (s, e) => { if (OverlayPopup.IsOpen) RepositionOverlay(); };
+            SizeChanged += (s, e) => { if (OverlayPopup.IsOpen) RepositionOverlay(); };
+            IsVisibleChanged += (s, e) => { if (!IsVisible) OverlayPopup.IsOpen = false; };
+            Deactivated += (s, e) => { if (!OverlayLayer.IsMouseOver) OverlayPopup.IsOpen = false; };
+        }
+
+        private System.Windows.Threading.DispatcherTimer _overlayClose;
+
+        /// <summary>Place the popup exactly over the video area in SCREEN coordinates, through
+        /// the window's DPI transform (per-monitor DPI misplaces Relative-placed popups).</summary>
+        private void RepositionOverlay()
+        {
+            if (PresentationSource.FromVisual(Root)?.CompositionTarget is not { } ct) return;
+            var dip = ct.TransformFromDevice.Transform(Root.PointToScreen(new Point(0, 0)));
+            OverlayPopup.HorizontalOffset = dip.X;
+            OverlayPopup.VerticalOffset = dip.Y;
+        }
+
+        /// <summary>Swapchain (HWND) presenting started: show the host, drop the Image source.</summary>
+        public void ShowGpuVideo(int w, int h)
+        {
+            GpuHost.Visibility = Visibility.Visible;
+            VideoImage.Source = null;
+            if (w > 0 && h > 0 && (w != _srcW || h != _srcH))
+            {
+                _srcW = w; _srcH = h;
+                FitToStream();
+            }
         }
 
         // ---- content ----------------------------------------------------------------------
 
-        public void SetSource(BitmapSource bmp)
+        public void SetSource(ImageSource src)
         {
-            VideoImage.Source = bmp;
-            if (bmp != null && (bmp.PixelWidth != _srcW || bmp.PixelHeight != _srcH))
+            GpuHost.Visibility = Visibility.Hidden;   // Image-based mode (D3DImage / bitmap / URL)
+            VideoImage.Source = src;
+            int w = 0, h = 0;
+            switch (src)
             {
-                _srcW = bmp.PixelWidth; _srcH = bmp.PixelHeight;
+                case BitmapSource b: w = b.PixelWidth; h = b.PixelHeight; break;
+                case System.Windows.Interop.D3DImage d: w = d.PixelWidth; h = d.PixelHeight; break;
+            }
+            if (w > 0 && h > 0 && (w != _srcW || h != _srcH))
+            {
+                _srcW = w; _srcH = h;
                 FitToStream();
             }
         }
@@ -69,6 +121,7 @@ namespace LibrePlay.App
         public void ClearSource()
         {
             VideoImage.Source = null;
+            GpuHost.Visibility = Visibility.Hidden;
             _srcW = _srcH = 0;
         }
 

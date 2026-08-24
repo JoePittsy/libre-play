@@ -39,6 +39,7 @@
     <!-- Video decode drives the Media Foundation H.264 decoder MFT directly (the WinRT
          MediaPlayer frame-server stalled its presentation clock on live streams).
          D3D11 + DXGI do GPU colour conversion (video processor) and swapchain presentation. -->
+    <PackageReference Include="Vortice.Direct3D9" Version="3.6.2" />
     <PackageReference Include="Vortice.MediaFoundation" Version="3.6.2" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
     <PackageReference Include="Vortice.DXGI" Version="3.6.2" />

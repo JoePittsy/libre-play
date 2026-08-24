@@ -77,9 +77,14 @@ namespace LibrePlay.App
             _viewer = new ViewerWindow(_settings);
             _viewer.RotateRequested += OnViewerRotate;
             _viewer.ApplyRotation(_settings.RotationDegrees);
+            _controller.Video.RotationDegrees = _settings.RotationDegrees;
             _viewer.IsVisibleChanged += (s2, e2) => UpdateHeroState(_controller.State);
 
             _controller.BitmapReady += bmp => _viewer.SetSource(bmp);
+            // Swapchain present: viewer's child HWND → pipeline; pipeline announces GPU mode back.
+            _viewer.GpuHost.HwndCreated += hwnd => _controller.Video.SetSwapChainTarget(hwnd, 1, 1);
+            _viewer.GpuHost.PixelSizeChanged += (w, h) => _controller.Video.ResizeSwapChainTarget(w, h);
+            _controller.Video.SwapChainPresentStarted += (w, h) => _viewer.ShowGpuVideo(w, h);
             _controller.ConnectionStateChanged += state => Dispatcher.BeginInvoke(() =>
             {
                 UpdateHeroState(state);
@@ -459,6 +464,8 @@ namespace LibrePlay.App
         {
             _settings.RotationDegrees = (_settings.RotationDegrees + 90) % 360;
             _viewer.ApplyRotation(_settings.RotationDegrees);
+            // Swapchain present can't rotate; non-zero rotation routes frames to the Image path.
+            _controller.Video.RotationDegrees = _settings.RotationDegrees;
         }
 
         // ---- chrome / lifecycle --------------------------------------------------------------

@@ -48,106 +48,104 @@ namespace AirPlay.Listeners
 
             InitAesCtrCipher(session.DecryptedAesKey, session.EcdhShared, session.StreamConnectionId);
 
+            // Blocking exact-length reads, no pacing. The previous loop polled DataAvailable with
+            // Task.Delay(1) ticks and slept 10ms after EVERY payload — a hard ~90 payloads/sec
+            // ceiling. 60fps content sits at that ceiling, so any hiccup accumulated permanently
+            // in the TCP buffer: mirroring drifted seconds behind and never caught up. It could
+            // also SKIP a payload whose bytes hadn't arrived yet (`if (stream.DataAvailable)`),
+            // desyncing the AES-CTR keystream. Reading exactly what the framing says fixes both.
             var headerBuffer = new byte[128];
-            var readStart = 0;
 
-            do
+            try
             {
-                MirroringHeader header;
-                if (stream.DataAvailable)
+                while (!cancellationToken.IsCancellationRequested)
                 {
-                    var ret = await stream.ReadAsync(headerBuffer, readStart, 4 - readStart);
-                    readStart += ret;
-                    if (readStart < 4)
-                    {
-                        continue;
-                    }
+                    if (!await ReadExactAsync(stream, headerBuffer, 0, 4, cancellationToken).ConfigureAwait(false)) break;
 
                     if ((headerBuffer[0] == 80 && headerBuffer[1] == 79 && headerBuffer[2] == 83 && headerBuffer[3] == 84) || (headerBuffer[0] == 71 && headerBuffer[1] == 69 && headerBuffer[2] == 84))
                     {
-                        // Request is POST or GET (skip)
+                        // Request is POST or GET (skip the 4-byte marker, same as before)
+                        continue;
                     }
-                    else
+
+                    if (!await ReadExactAsync(stream, headerBuffer, 4, 124, cancellationToken).ConfigureAwait(false)) break;
+
+                    var header = new MirroringHeader(headerBuffer);
+
+                    bool sessionDirty = false;
+                    if (!session.Pts.HasValue) { session.Pts = header.PayloadPts; sessionDirty = true; }
+                    if (!session.WidthSource.HasValue) { session.WidthSource = header.WidthSource; sessionDirty = true; }
+                    if (!session.HeightSource.HasValue) { session.HeightSource = header.HeightSource; sessionDirty = true; }
+
+                    if (header.PayloadSize < 0 || header.PayloadSize > 64 * 1024 * 1024)
                     {
-                        do
-                        {
-                            ret = await stream.ReadAsync(headerBuffer, readStart, 128 - readStart);
-                            if (ret <= 0)
-                            {
-                                break;
-                            }
-                            readStart += ret;
-                        } while (readStart < 128);
+                        // A nonsense size means we lost framing; bail so iOS reconnects cleanly.
+                        ProtocolDiag.Log($"mirroring framing lost (payloadSize={header.PayloadSize}), closing");
+                        break;
+                    }
 
-                        header = new MirroringHeader(headerBuffer);
+                    // Per-payload allocation is required for type-0: the buffer is handed to the
+                    // decoder queue and must stay immutable once emitted.
+                    byte[] payload = new byte[header.PayloadSize];
+                    if (header.PayloadSize > 0 &&
+                        !await ReadExactAsync(stream, payload, 0, header.PayloadSize, cancellationToken).ConfigureAwait(false)) break;
 
-                        if (!session.Pts.HasValue)
+                    try
+                    {
+                        if (header.PayloadType == 0)
                         {
-                            session.Pts = header.PayloadPts;
+                            DecryptVideoData(payload, out byte[] output);
+                            ProtocolDiag.LogVerbose($"mirror type=0 payloadSize={header.PayloadSize} spsPps={(session.SpsPps?.Length ?? 0)} firstBytes={FirstHex(output, 8)}");
+                            ProcessVideo(output, session.SpsPps, session.Pts.Value, session.WidthSource.Value, session.HeightSource.Value);
                         }
-                        if (!session.WidthSource.HasValue)
+                        else if (header.PayloadType == 1)
                         {
-                            session.WidthSource = header.WidthSource;
+                            ProcessSpsPps(payload, out byte[] spsPps);
+                            session.SpsPps = spsPps;
+                            sessionDirty = true;
+                            ProtocolDiag.Log($"mirror type=1 (SPS/PPS) payloadSize={header.PayloadSize} spsPpsLen={(spsPps?.Length ?? 0)}");
                         }
-                        if (!session.HeightSource.HasValue)
+                        else
                         {
-                            session.HeightSource = header.HeightSource;
+                            // type-5 payloads are not video on the type-0 cipher stream
+                            // (decrypting them yields garbage), and skipping them never
+                            // desyncs type-0. They are heartbeats/other; ignore them.
+                            ProtocolDiag.LogVerbose($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
                         }
+                    }
+                    catch (Exception e)
+                    {
+                        Console.WriteLine(e);
+                    }
 
-                        if (header != null && stream.DataAvailable)
-                        {
-                            try
-                            {
-                                byte[] payload = (byte[])Array.CreateInstance(typeof(byte), header.PayloadSize);
-
-                                readStart = 0;
-                                do
-                                {
-                                    ret = await stream.ReadAsync(payload, readStart, header.PayloadSize - readStart);
-                                    readStart += ret;
-                                } while (readStart < header.PayloadSize);
-
-                                if (header.PayloadType == 0)
-                                {
-                                    DecryptVideoData(payload, out byte[] output);
-                                    ProtocolDiag.LogVerbose($"mirror type=0 payloadSize={header.PayloadSize} spsPps={(session.SpsPps?.Length ?? 0)} firstBytes={FirstHex(output, 8)}");
-                                    ProcessVideo(output, session.SpsPps, session.Pts.Value, session.WidthSource.Value, session.HeightSource.Value);
-                                }
-                                else if (header.PayloadType == 1)
-                                {
-                                    ProcessSpsPps(payload, out byte[] spsPps);
-                                    session.SpsPps = spsPps;
-                                    ProtocolDiag.Log($"mirror type=1 (SPS/PPS) payloadSize={header.PayloadSize} spsPpsLen={(spsPps?.Length ?? 0)}");
-                                }
-                                else
-                                {
-                                    // type-5 payloads are not video on the type-0 cipher stream
-                                    // (decrypting them yields garbage), and skipping them never
-                                    // desyncs type-0. They are heartbeats/other; ignore them.
-                                    ProtocolDiag.LogVerbose($"mirror type={header.PayloadType} payloadSize={header.PayloadSize} (ignored)");
-                                }
-                            }
-                            catch (Exception e)
-                            {
-                                Console.WriteLine(e);
-                            }
-                        }
-
-                        await Task.Delay(10);
-
-                        // Save current session
-                        await SessionManager.Current.CreateOrUpdateSessionAsync(_sessionId, session);
+                    // Persist only when something changed — the old per-frame save rebuilt and
+                    // replaced the whole Session object 60x/sec for nothing.
+                    if (sessionDirty)
+                    {
+                        await SessionManager.Current.CreateOrUpdateSessionAsync(_sessionId, session).ConfigureAwait(false);
                     }
                 }
-
-                // Fix issue #24
-                await Task.Delay(1);
-                readStart = 0;
-                header = null;
-                headerBuffer = new byte[128];
-            } while (client.Connected && stream.CanRead && !cancellationToken.IsCancellationRequested);
+            }
+            catch (OperationCanceledException) { /* stopping */ }
+            catch (System.IO.IOException ex)
+            {
+                ProtocolDiag.Log($"mirroring stream ended: {ex.Message}");
+            }
 
             Console.WriteLine($"Closing mirroring connection..");
+        }
+
+        /// <summary>Read exactly <paramref name="count"/> bytes; false on EOF.</summary>
+        private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            int read = 0;
+            while (read < count)
+            {
+                int n = await stream.ReadAsync(buffer.AsMemory(offset + read, count - read), cancellationToken).ConfigureAwait(false);
+                if (n <= 0) return false;
+                read += n;
+            }
+            return true;
         }
 
         private void DecryptVideoData(byte[] videoData, out byte[] output)

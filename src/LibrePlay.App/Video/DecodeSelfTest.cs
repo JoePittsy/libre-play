@@ -50,7 +50,10 @@ namespace LibrePlay.App.Video
                 bool nonTrivial = false;
                 double lastLatency = 0;
                 long framesDecoded;
-                using (var dec = new MfH264Decoder(W, H))
+                // Include the GPU converter so the shared-device zero-copy convert path (what the
+                // real pipeline uses) is exercised, not just software decode + CPU convert.
+                using (var gpu = new GpuNv12Converter())
+                using (var dec = new MfH264Decoder(W, H, gpu.Available ? gpu : null))
                 {
                     dec.FrameDecoded += (bgra, w, h, lat) =>
                     {

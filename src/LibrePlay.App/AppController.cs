@@ -31,7 +31,7 @@ namespace LibrePlay.App
         public ConnectionState State { get; private set; } = ConnectionState.Idle;
 
         public event Action<ConnectionState> ConnectionStateChanged;
-        public event Action<System.Windows.Media.Imaging.WriteableBitmap> BitmapReady;
+        public event Action<System.Windows.Media.ImageSource> BitmapReady;
 
         private volatile bool _pipelineStarted;
 
@@ -267,13 +267,21 @@ namespace LibrePlay.App
             var snap = Stats.Snapshot();
             // Video playback controls its own lifecycle (via /stop); don't reset under it.
             if (_videoMode) return;
-            // If we had a live session but frames stopped for >5s, reset to waiting.
-            if (State == ConnectionState.Connected && snap.MsSinceLastFrame > 5000)
+            // A frame pause is NOT a disconnect: iOS stops sending frames while the screen is
+            // static, then resumes with plain P-frames. Resetting on idle disposed the decoder
+            // mid-session, and the fresh one could never decode again (SPS/PPS + IDR only arrive
+            // at session start) — an endless "reset → black → reset" loop on quiet screens.
+            // Reset only once the mirroring connection is actually gone (plus a long fallback
+            // for zombie half-open sockets a dead phone can leave behind).
+            if (State == ConnectionState.Connected &&
+                ((snap.MsSinceLastFrame > 5000 && !_receiver.MirroringClientConnected) ||
+                 snap.MsSinceLastFrame > 60000))
             {
                 _pipelineStarted = false;
                 Video.Reset();
                 SetState(ConnectionState.Idle);
-                Log.Info("sender idle > 5s, reset to waiting");
+                Log.Info($"sender gone (idle {snap.MsSinceLastFrame / 1000}s, " +
+                         $"connected={_receiver.MirroringClientConnected}), reset to waiting");
             }
         }
 

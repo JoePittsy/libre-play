@@ -5,18 +5,19 @@ is no ffmpeg or H.264 encoder on the machine. Everything below is therefore
 either unverified or verified only indirectly. Ranked by how likely each is to
 be the thing that breaks on first contact with real hardware.
 
-## Legacy PIN pairing (SRP) — built + crypto-verified, iOS acceptance UNVERIFIED — HIGH RISK
-Opt-in "Require a PIN to pair" (Hub → RECEIVER). When on, the receiver advertises pw=true /
-flags PIN bit and implements the legacy AirPlay SRP6a flow (/pair-pin-start, /pair-setup-pin):
-SHA-1 SRP6a over the RFC 5054 2048-bit group, Apple's K = H(S|0)|H(S|1), M1/M2 proofs, then an
-AES-GCM (16-byte IV, via BouncyCastle — the BCL AesGcm rejects non-12-byte nonces) Ed25519 key
-exchange. Verified: RFC 5054 Appendix-B known-answer for x, a full synthetic-client round-trip
-(B/A/S/K/M1/M2 + GCM epk), and wrong-PIN rejection (LegacySrpPairingTests). NOT verified: that a
-real iPhone drives pw=true → this exact flow and accepts our bytes. Modern iOS may use HomeKit
-pairing (HKP/SRP variant) instead; the exact GCM IV-increment timing and M1 field order are from
-community docs, not a capture. It is strictly opt-in and never touches the proven transient path,
-so if iOS rejects it, turning the toggle off restores normal mirroring. Capture the console log
-from tap → PIN prompt → failure to diagnose.
+## Legacy PIN pairing (SRP) — rebuilt against device-verified references, device confirm pending
+Opt-in "Require a PIN to pair" (Hub → RECEIVER). First device contact (2026-08-24 log) proved
+iOS DOES drive the legacy flow (/pair-pin-start, /pair-setup-pin) — and rejected the original
+proof ("WRONG PIN"). Root causes found by diffing against two device-verified implementations
+(UxPlay lib/srp.c server, pair_ap pair_fruit.c client): (1) the SRP identity I must be the
+client's `user` device id from step 1, not "Pair-Setup" — it feeds both the verifier and M1;
+(2) M1/M2/K use MINIMAL-length serialisations (H(g)=SHA1(0x02), not padded) while k and u stay
+padded — Apple mixes both; (3) the client's epk is AES-GCM'd under IV+1 (last byte only, no
+carry) and expects our reply under IV+2. Also: a wrong PIN must NOT drop the SRP state — iOS
+retries step 1 on a fresh connection without a new pair-pin-start; failures now return 470.
+All fixed and covered by LegacySrpPairingTests (RFC 5054 x vector, synthetic round-trip with
+the corrected formulas, wrong-PIN rejection). Still pending: one real-device pass to confirm
+step 2/3 acceptance end-to-end. Strictly opt-in; toggle off restores the proven transient path.
 
 ## Advertised resolution — implemented, iOS adaptation is device-dependent
 Hub → RECEIVER → Resolution sets widthPixels/heightPixels (and rotation) in /info. This is the

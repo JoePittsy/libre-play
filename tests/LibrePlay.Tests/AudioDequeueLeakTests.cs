@@ -30,7 +30,8 @@ namespace LibrePlay.Tests
             public PlaybackInfo GetPlaybackInfo() => default;
         }
 
-        // Build a listener on throwaway UDP ports so we can call the (instance) dequeue method.
+        // Build a listener on ephemeral UDP ports (0 = OS-assigned; fixed ports land in Windows
+        // reserved ranges on some machines and fail to bind, killing the test environmentally).
         private static AudioListener NewListener(ushort cport, ushort dport) =>
             new AudioListener(new NullReceiver(), "test-session", cport, dport, aacLibPath: null);
 
@@ -69,7 +70,7 @@ namespace LibrePlay.Tests
         [Fact]
         public void MissingHeadPacket_DoesNotSpinForever()
         {
-            var listener = NewListener(57820, 57821);
+            var listener = NewListener(0, 0);
             try
             {
                 // seq 0 missing, 1..5 present. buflen = 6 < RAOP_BUFFER_LENGTH.
@@ -84,7 +85,7 @@ namespace LibrePlay.Tests
         [Fact]
         public void AllPresent_DrainsThenStops()
         {
-            var listener = NewListener(57822, 57823);
+            var listener = NewListener(0, 0);
             try
             {
                 var rb = BufferWith(0, 5, _ => true);
@@ -98,7 +99,7 @@ namespace LibrePlay.Tests
         [Fact]
         public void MissingHeadBeyondResendWindow_SkipsGapAndDeliversRest()
         {
-            var listener = NewListener(57824, 57825);
+            var listener = NewListener(0, 0);
             try
             {
                 // Head (seq 0) missing but a large backlog (1..200) has piled up behind it — well
