@@ -45,7 +45,7 @@
                     CornerRadius="8" Background="#201E2E" BorderBrush="{StaticResource AccentDim}"
                     BorderThickness="1">
                 <StackPanel>
-                    <TextBlock Text="Enter the two-factor code Apple just sent to your devices"
+                    <TextBlock Text="If Apple sends a code to your phone, type it here and press Submit (skip if you're not asked)."
                                Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"/>
                     <Grid>
                         <Grid.ColumnDefinitions>

@@ -57,7 +57,6 @@ namespace LibrePlay.App.IosControl
                 TxtTwoFa.Focus();
                 BtnTest.IsEnabled = false;
                 BtnInstall.IsEnabled = false;
-                SetStatus("Apple sent a code to your devices — type it above and press Submit.");
                 Activate();   // bring the window forward so the field is seen
                 return _twoFaTcs.Task;
             });
@@ -71,6 +70,14 @@ namespace LibrePlay.App.IosControl
             _twoFaTcs?.TrySetResult(code);
         }
 
+        /// <summary>Hide the 2FA field and release a pending wait once a run finishes (whether or
+        /// not a code was ever needed).</summary>
+        private void EndTwoFa()
+        {
+            _twoFaTcs?.TrySetResult(null);
+            TwoFaPanel.Visibility = Visibility.Collapsed;
+        }
+
         private void OnTwoFaKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
         {
             if (e.Key == System.Windows.Input.Key.Enter) OnSubmitTwoFa(sender, e);
@@ -82,6 +89,7 @@ namespace LibrePlay.App.IosControl
             if (creds == null) return;
             SetBusy(true, "Signing in… (first run downloads Apple support files — can take a few minutes)");
             var result = await _mgr.TestAppleIdAsync(creds, SetStatus);
+            EndTwoFa();
             SetBusy(false, null);
             if (result.Success)
             {
@@ -99,6 +107,7 @@ namespace LibrePlay.App.IosControl
             SetBusy(true, "Signing and installing WebDriverAgent via your Apple ID…");
             var (ok, detail) = await _mgr.InstallViaAppleIdAsync(
                 _udid, creds, rememberPassword: ChkRemember.IsChecked == true, progress: SetStatus);
+            EndTwoFa();
             SetBusy(false, null);
             SetStatus((ok ? "✓ " : "✗ ") + detail);
             if (ok)

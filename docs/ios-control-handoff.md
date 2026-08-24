@@ -33,7 +33,30 @@ the app.** Everything up to and including password entry is on tested ground.
   16.8.0 IPA). Sideloader is **NOT** committed (GPL) — fetched to `%APPDATA%` at runtime.
 - **66 unit tests pass**; AirPlay `--selftest` still passes (feature is purely additive).
 
-## The current blocker: 2FA prompt never shows (Backend B)
+## UPDATE 2026-08-24 (late) — ConPTY evaluated, 2FA reworked
+
+Investigated the pseudo-console (ConPTY) route and **did not wire it** — it doesn't cleanly
+solve this case. Findings (see `ConPtyProcess.cs`, kept as a tested primitive):
+- ConPTY **is** available (Win11) and the class works, but Sideloader's bare `Apple ID: ` prompt
+  still didn't emit incrementally under it — ConPTY does its own screen buffering and only
+  surfaced the prompt when the process exited.
+- ConPTY's terminal-handshake bytes were consumed by Sideloader's first `readln` as the
+  username → "Username is invalid". Behaviour was inconsistent between runs.
+
+**New 2FA approach (shipped, needs your real-account test):** stop trying to detect the invisible
+2FA prompt at all. Credentials are written up-front (proven), and the **2FA field is revealed as
+soon as login starts** (on the flushed "Logging in"/"account informations" marker). You type the
+code when it arrives on your phone; Sideloader's blocked `readln` consumes it whenever it's ready.
+No timing heuristics. If the account has no 2FA, the field is simply unused. See
+`SideloaderClient.RunAsync` (twoFaTask) and `AppleIdLoginWindow` (`TwoFaPanel` / `PromptTwoFactorAsync`).
+
+**What to verify in the morning:** run Sign in & install with a real Apple ID — the 2FA box
+should appear right after login begins; enter the phoned code, press Submit. Watch
+`%APPDATA%\LibrePlay\sideloader-last.log` (look for `login reached — 2FA code field available`
+then `submitting 2FA code`). If the code is accepted, Backend B is basically done; if Sideloader
+loops/rejects, capture the transcript.
+
+## The (previous) blocker: 2FA prompt never shows (Backend B)
 
 **Symptom:** In the Apple ID sign-in (Sideloader), login succeeds — Apple sends the 2FA code
 to the user's phone — but the app never shows a field to enter it. The user must currently run

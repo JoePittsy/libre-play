@@ -156,9 +156,12 @@ namespace LibrePlay.IosControl.AppleId
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
 
-            // Read stdout; every ~1s of silence, check whether we're stalled on the invisible 2FA
-            // prompt (armed + idle) and, if so, ask the UI for the code and type it.
-            var idle = System.Diagnostics.Stopwatch.StartNew();
+            // 2FA strategy — no prompt detection (Sideloader's 2FA prompt never flushes over a
+            // pipe, and ConPTY buffers it too). Instead, the moment login starts we REVEAL the
+            // 2FA field and let the user type the code that arrives on their phone. Sideloader's
+            // (blocked, invisible) readln consumes whatever we write, whenever it's ready. If the
+            // account has no 2FA, the field is simply never used. Robust and timing-free.
+            Task<string> twoFaTask = null;
             bool sent2fa = false;
             var lineBuf = new StringBuilder();
             try
@@ -177,7 +180,6 @@ namespace LibrePlay.IosControl.AppleId
                         if (n == 0) break;   // stdout closed → process finishing
                         var chunk = new string(buf, 0, n);
                         WriteTranscript(chunk);
-                        idle.Restart();
                         ReportPercent(chunk, progress);   // APK download bar (no newlines)
                         lineBuf.Append(chunk);
                         int nl;
@@ -187,28 +189,31 @@ namespace LibrePlay.IosControl.AppleId
                             lineBuf.Remove(0, nl + 1);
                         }
                     }
-                    else if (armed2fa && !sent2fa && !p.HasExited &&
-                             idle.Elapsed > TimeSpan.FromSeconds(6))
+
+                    // Once login has begun, offer the 2FA field (one time).
+                    if (armed2fa && twoFaTask == null && creds.RequestTwoFactorAsync != null)
                     {
-                        // Stalled after login with no output → blocked on the unflushed 2FA prompt.
-                        _log("[sideloader] login idle 6s after prompt — assuming it wants a 2FA code");
-                        progress?.Invoke("Waiting for your two-factor code…");
-                        var code = creds.RequestTwoFactorAsync != null
-                            ? await creds.RequestTwoFactorAsync().ConfigureAwait(false) : null;
-                        if (code == null)
+                        _log("[sideloader] login reached — 2FA code field available");
+                        progress?.Invoke("Signing in… if Apple sends a code to your phone, type it in the box above.");
+                        twoFaTask = creds.RequestTwoFactorAsync();
+                    }
+                    // When the user submits a code, type it into Sideloader's waiting stdin.
+                    if (twoFaTask != null && !sent2fa && twoFaTask.IsCompleted)
+                    {
+                        string code = null;
+                        try { code = twoFaTask.Result; } catch { }
+                        if (!string.IsNullOrEmpty(code))
                         {
-                            TryKill(p);
-                            return Fail(-1, "A two-factor code was needed but not provided.", log.ToString());
+                            sent2fa = true;
+                            _log("[sideloader] submitting 2FA code");
+                            progress?.Invoke("Verifying code…");
+                            try
+                            {
+                                await p.StandardInput.WriteLineAsync(code).ConfigureAwait(false);
+                                await p.StandardInput.FlushAsync().ConfigureAwait(false);
+                            }
+                            catch { }
                         }
-                        sent2fa = true;
-                        try
-                        {
-                            await p.StandardInput.WriteLineAsync(code).ConfigureAwait(false);
-                            await p.StandardInput.FlushAsync().ConfigureAwait(false);
-                        }
-                        catch { }
-                        idle.Restart();
-                        progress?.Invoke("Verifying code…");
                     }
                 }
 
