@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Plain net10.0 (no WPF/WinRT): everything here is device plumbing, HTTP and pure
+         math, kept out of the App so LibrePlay.Tests (net10.0) can reference it. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>LibrePlay.IosControl</RootNamespace>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+</Project>

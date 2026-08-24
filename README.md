@@ -54,9 +54,11 @@ iPhone's *Screen Mirroring* list, and plays the phone's screen — **with audio*
 ### Audio needs one extra DLL
 
 AAC-ELD decoding uses **`libfdk-aac-2.dll`**, which is *not* in the repo
-(Fraunhofer FDK licence). Drop it in `native/` (or next to the exe) — e.g.
-from MSYS2: `pacman -S mingw-w64-x86_64-fdk-aac`. Details in
-[TESTING.md](TESTING.md). Without it, mirroring still works — video only.
+(Fraunhofer FDK licence). Easiest path: in the hub, the **Mirroring audio** check row
+shows an **Install codec** button that fetches it from MSYS2, verifies its checksum, and
+drops it next to the exe (restart to enable). Or do it by hand — `pacman -S
+mingw-w64-x86_64-fdk-aac` and copy the DLL in. Details in [TESTING.md](TESTING.md).
+Without it, mirroring still works — video only.
 
 ## Missing / known gaps
 
@@ -79,6 +81,89 @@ from MSYS2: `pacman -S mingw-w64-x86_64-fdk-aac`. Details in
 - Apple wire-format fidelity beyond what a real iPhone has exercised is
   unproven — the self-test's synthetic sender validates internal consistency,
   not Apple's exact bytes. Full risk list in **[UNKNOWNS.md](UNKNOWNS.md)**.
+
+## Remote control (iOS) — tap, swipe & type the phone
+
+AirPlay is view-only by design. LibrePlay adds the **input** half with
+[WebDriverAgent](https://github.com/appium/WebDriverAgent) (WDA), the Appium XCUITest
+runner Apple's own tooling and commercial device farms build on — no jailbreak, no MDM.
+Once set up, connect AirPlay as usual and **input just works**: click the mirrored screen
+to tap, drag to swipe, scroll to flick, type on your keyboard, and use the viewer's
+Home / App-switcher / Lock buttons. Hold **Alt** to move the viewer window instead of
+tapping. If WDA is down, the viewer stays exactly as it is today (view-only) — the AirPlay
+path is never blocked.
+
+It's driven entirely in-app: LibrePlay signs the WDA app, installs it, launches it (with
+[go-ios](https://github.com/danielpaulus/go-ios)), keeps it alive across its notorious
+crashes, and dispatches input. You don't need a Mac or Xcode. All three bundled tools
+(go-ios, zsign, the WDA IPA) ship pinned in `third_party/ios-control/`.
+
+### Prerequisites
+
+1. **Apple device support on Windows** — install the **Apple Devices** app (or iTunes) so
+   go-ios can see USB devices (it talks to Apple's usbmux service on `127.0.0.1:27015`).
+2. **A signing identity** — a `.p12` certificate + `.mobileprovision` profile from your
+   Apple Developer account:
+   - **Paid ($99/yr):** certificate/profile last a year — set up once, forget for a year.
+   - **Free:** 7-day certificate, 3-app limit; the hub shows an expiry countdown with a
+     one-click **Re-sign now**. The profile **must include your phone's UDID**.
+   - Exporting: create an **Apple Development** certificate and a matching **provisioning
+     profile** (include your device) in the Apple Developer portal or via Xcode on any Mac
+     you have access to, then export the certificate as `.p12` (with a password) and
+     download the `.mobileprovision`. Automating this login in-app is scoped as **Backend B**
+     — see [docs/ios-control-backend-b.md](docs/ios-control-backend-b.md) (not implemented;
+     honest feasibility assessment included).
+3. **One-time USB pairing** — plug the iPhone in **once** and tap **Trust**. This establishes
+   the lockdown trust everything else runs over. First WDA launch (and relaunch after a
+   crash) may need the cable; input dispatch itself is wireless once WDA is up. First contact
+   is *not* wireless — don't unplug until setup completes.
+4. **Developer Mode** — after the first WDA install, enable **Settings › Privacy & Security ›
+   Developer Mode** on the phone (it reboots). The wizard detects and waits for this.
+
+Phone and PC must share a network (same Wi-Fi, or a routed one like Tailscale). Host and
+ports are configurable in settings.
+
+### Set up
+
+Hub → **Remote control (iOS)** card → **Set up remote control**: pick the device, import your
+`.p12` + `.mobileprovision` (password stored with Windows DPAPI), then **Sign & install**.
+Enable Developer Mode when prompted, press **Continue**, and toggle the feature on. **Repair**
+re-signs and reinstalls at any time (idempotent).
+
+#### Free Apple ID path (experimental)
+
+To avoid needing a Mac to produce a free-account identity, LibrePlay can drive
+[Sideloader](https://github.com/Dadoum/Sideloader) to sign in with an Apple ID and sign +
+install WDA directly. Because Sideloader is **GPL-3.0** (LibrePlay is MIT), it is **not bundled**
+— fetch it once:
+
+```powershell
+pwsh tools/fetch-sideloader.ps1
+```
+
+That downloads a pinned Sideloader build into `%APPDATA%\LibrePlay\sideloader\` and prints the
+one remaining manual step (MSVC `libimobiledevice` + `libplist` + OpenSSL DLLs beside it). Then
+the setup wizard shows **Use a free Apple ID** → **Test sign-in** proves login works, **Sign in
+& install WDA** does the whole thing. **This is experimental and uses unofficial Apple endpoints
+(like AltStore/SideStore) — it can, rarely, get an Apple ID flagged; use a spare ID if cautious.**
+The manual `.p12` path above remains the default and is unaffected. Design notes and the
+auto-renew plan are in [docs/ios-control-backend-b.md](docs/ios-control-backend-b.md).
+
+### Troubleshooting — the diagnostics self-test
+
+The card's **Diagnostics** runs a step-by-step self-test; each step is ✓/✗ with a fix:
+
+| Step | If it fails |
+|------|-------------|
+| **Apple device service** | Install the Apple Devices app / iTunes (serves usbmux on `127.0.0.1:27015`). |
+| **Pairing (USB trust)** | Plug in via USB once and tap **Trust** on the phone. |
+| **Developer Mode** | Enable it on the phone (Settings › Privacy & Security › Developer Mode); it reboots. |
+| **WebDriverAgent installed** | Run **Set up remote control** (sign + install). |
+| **Tunnel (iOS 17+)** | Starts automatically on connect (userspace mode — no admin needed). If it won't come up, confirm the phone is plugged in and Apple device support is installed. |
+| **WDA responding (8100)** | Start AirPlay mirroring so LibrePlay learns the phone's IP (or set a host override); confirm PC and phone share a network. |
+| **Create session / Test tap** | A failure here usually means WDA's signature lapsed (free account, 7 days) — **Re-sign now**. |
+| **Calibration** | Sends a centre tap; confirm it landed dead-centre. If off, the phone likely rotated after connecting — reconnect AirPlay so stream and WDA agree on orientation. |
+| **Screenshot** | Diagnostics only (live video stays AirPlay); an empty capture points at a dead WDA session. |
 
 ## Build & run
 
@@ -104,9 +189,14 @@ dotnet test                     # xunit: FairPlay KATs, RFC crypto, SRP, full ch
 ```
 src/LibrePlay.Protocol   net10.0 library: listeners, pairing, FairPlay, RAOP
                          audio, plist, mDNS, and the self-test harness.
+src/LibrePlay.IosControl net10.0 library: iOS remote control — go-ios wrapper,
+                         WDA HTTP client, zsign signing, coordinate mapper,
+                         control-session state machine (no WPF/WinRT deps).
 src/LibrePlay.App        WPF app: Hub + viewer, video decode/render, audio
-                         playback, diagnostics, firewall, --selftest.
-tests/LibrePlay.Tests    xunit: KATs, crypto vectors, full-chain + audio regressions.
+                         playback, diagnostics, firewall, iOS-control UI, --selftest.
+tests/LibrePlay.Tests    xunit: KATs, crypto vectors, full-chain + audio regressions,
+                         WDA envelope/actions, coordinate mapping, state machine.
+third_party/ios-control  pinned go-ios / zsign / WDA IPA (committed, copied by build).
 ```
 
 See **[DECISIONS.md](DECISIONS.md)** for every judgement call and

@@ -23,6 +23,20 @@ namespace LibrePlay.App.Settings
         public int DisplayHeight { get; set; } = 1080;
         public bool RequirePin { get; set; } = false;          // legacy SRP PIN pairing (opt-in)
 
+        // ---- iOS remote control (WebDriverAgent) ----
+        public bool IosControlEnabled { get; set; } = false;   // feature opt-in
+        public string IosDeviceUdid { get; set; } = null;      // remembered target device
+        public string IosWdaHostOverride { get; set; } = null; // normally null → use AirPlay client IP
+        public int IosWdaPort { get; set; } = 8100;
+        public int IosMjpegPort { get; set; } = 9100;          // config hook only; unused for display
+        public string IosSignedIpaPath { get; set; } = null;   // last successfully signed WDA IPA
+        public string IosP12Path { get; set; } = null;
+        public string IosProvisionPath { get; set; } = null;
+        public string IosP12PasswordProtected { get; set; } = null; // DPAPI-protected, base64
+        public string IosSignatureExpiresUtc { get; set; } = null;  // ISO-8601, for the countdown
+        public string IosAppleIdEmail { get; set; } = null;         // Backend B: remembered Apple ID (email only)
+        public string IosAppleIdPasswordProtected { get; set; } = null; // DPAPI-protected, opt-in (for auto-renew)
+
         private static string Dir =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "LibrePlay");
         private static string FilePath => Path.Combine(Dir, "settings.json");

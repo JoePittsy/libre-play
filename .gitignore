@@ -20,3 +20,6 @@ logs/
 # Native fdk-aac codec — Fraunhofer FDK AAC licensed, supplied locally, not redistributed here
 libfdk-aac-2.dll
 native/
+.sideloader-work/
+.sl/
+.t/

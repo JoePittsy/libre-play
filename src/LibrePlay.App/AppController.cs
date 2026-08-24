@@ -139,6 +139,10 @@ namespace LibrePlay.App
         public void InjectDemoFrame(H264Data data) => OnH264(this, data);
 
         public bool AudioAvailable => _audio.Available;
+        /// <summary>Audio is off specifically because the fdk-aac DLL isn't present (vs. a device
+        /// error) — the hub offers a one-click install in that case.</summary>
+        public bool AudioCodecMissing => !System.IO.File.Exists(_receiver.AacLibraryPath);
+        public string AacLibraryPath => _receiver.AacLibraryPath;
         public string AudioStatus => _audio.Available
             ? "On (WinRT AudioGraph)"
             : (System.IO.File.Exists(_receiver.AacLibraryPath)

@@ -143,6 +143,66 @@
                     <StackPanel x:Name="ChecksPanel"/>
                 </Border>
 
+                <!-- iOS remote control (WebDriverAgent) -->
+                <TextBlock Text="REMOTE CONTROL (iOS)" Style="{StaticResource SectionTitle}" Margin="4,14,0,8"/>
+                <Border Style="{StaticResource CardStyle}" Padding="12">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="4,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="Control the iPhone from here" Style="{StaticResource Body}"/>
+                                <TextBlock Style="{StaticResource Secondary}" Foreground="{StaticResource TextTertiary}"
+                                           Text="Tap, swipe and type over the mirrored screen (via WebDriverAgent)"/>
+                            </StackPanel>
+                            <CheckBox x:Name="TglIosControl" Grid.Column="1" Style="{StaticResource ToggleSwitch}"
+                                      Click="OnToggleIosControl"/>
+                        </Grid>
+
+                        <!-- status row -->
+                        <Grid Margin="4,12,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Ellipse x:Name="IosDot" Width="9" Height="9" Fill="{StaticResource TextTertiary}"
+                                     VerticalAlignment="Top" Margin="0,4,0,0"/>
+                            <TextBlock x:Name="TxtIosStatus" Grid.Column="1" Style="{StaticResource Secondary}"
+                                       Text="Off." TextWrapping="Wrap" Margin="4,0,0,0"/>
+                        </Grid>
+
+                        <!-- signature expiry countdown (free accounts: 7 days) -->
+                        <Border x:Name="IosExpiryBar" Margin="4,10,0,0" Padding="10,6" CornerRadius="8"
+                                Background="#201E2E" Visibility="Collapsed">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="TxtIosExpiry" Style="{StaticResource Secondary}"
+                                           VerticalAlignment="Center" Text=""/>
+                                <Button x:Name="BtnIosResign" Grid.Column="1" Style="{StaticResource ModernButton}"
+                                        Content="Re-sign now" Padding="10,4" FontSize="11" Click="OnIosResign"/>
+                            </Grid>
+                        </Border>
+
+                        <WrapPanel Margin="4,12,0,0">
+                            <Button x:Name="BtnIosSetup" Style="{StaticResource AccentButton}"
+                                    Content="Set up remote control" Padding="14,6" Margin="0,0,8,8" Click="OnIosSetup"/>
+                            <Button x:Name="BtnIosGetSigner" Style="{StaticResource ModernButton}"
+                                    Content="Download free-Apple-ID signer" ToolTip="Fetch Sideloader (GPL) so you can sign with a free Apple ID"
+                                    Padding="12,6" Margin="0,0,8,8" Visibility="Collapsed" Click="OnIosGetSigner"/>
+                            <Button x:Name="BtnIosDiag" Style="{StaticResource ModernButton}" Content="Diagnostics"
+                                    Padding="12,6" Margin="0,0,8,8" Click="OnIosDiagnostics"/>
+                            <Button x:Name="BtnIosRepair" Style="{StaticResource ModernButton}" Content="Repair"
+                                    ToolTip="Re-sign and reinstall WebDriverAgent" Padding="12,6" Margin="0,0,8,8"
+                                    Click="OnIosRepair"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- FairPlay / DRM notice -->
                 <Border x:Name="FairPlayNotice" Background="#221A1A" BorderBrush="#4A2A2A" BorderThickness="1"
                         CornerRadius="12" Padding="12" Margin="0,12,0,0" Visibility="Collapsed">

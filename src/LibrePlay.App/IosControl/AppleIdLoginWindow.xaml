@@ -1,0 +1,79 @@
+<Window x:Class="LibrePlay.App.IosControl.AppleIdLoginWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Sign in with Apple ID" Width="460" SizeToContent="Height"
+        Background="{StaticResource Bg}" WindowStartupLocation="CenterOwner"
+        WindowStyle="None" ResizeMode="NoResize"
+        FontFamily="{StaticResource UiFontText}"
+        SnapsToDevicePixels="True" UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="42" ResizeBorderThickness="0" CornerRadius="0"
+                      GlassFrameThickness="0" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="42"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <TextBlock Text="Sign in with a free Apple ID" Margin="16,0,0,0" VerticalAlignment="Center"
+                       FontFamily="{StaticResource UiFont}" FontSize="14" FontWeight="SemiBold"
+                       Foreground="{StaticResource TextPrimary}"/>
+            <Button Style="{StaticResource IconButton}" Content="&#xE8BB;" HorizontalAlignment="Right"
+                    Margin="0,0,8,0" FontSize="10" Click="OnCancel"
+                    WindowChrome.IsHitTestVisibleInChrome="True"/>
+        </Grid>
+
+        <StackPanel Grid.Row="1" Margin="16,4,16,16">
+            <Border Background="#2A1E14" BorderBrush="#5A3A1A" BorderThickness="1" CornerRadius="8"
+                    Padding="10" Margin="0,0,0,12">
+                <TextBlock Style="{StaticResource Secondary}" Foreground="#E0C090" TextWrapping="Wrap"
+                           Text="Experimental. This logs into Apple through unofficial endpoints (like AltStore/SideStore). It can, in rare cases, get an Apple ID flagged — use a spare Apple ID if you're cautious. Your password is sent only to Apple and stored locally with Windows encryption."/>
+            </Border>
+
+            <TextBlock Text="Apple ID" Style="{StaticResource Body}" Margin="2,0,0,4"/>
+            <TextBox x:Name="TxtAppleId" Style="{StaticResource ModernTextBox}"/>
+            <TextBlock Text="Password" Style="{StaticResource Body}" Margin="2,10,0,4"/>
+            <PasswordBox x:Name="TxtPassword" Style="{StaticResource ModernPasswordBox}"/>
+            <CheckBox x:Name="ChkRemember" Content="Remember on this PC (encrypted)" Margin="2,10,0,0"
+                      Foreground="{StaticResource TextSecondary}" IsChecked="True"/>
+
+            <!-- Two-factor input, revealed inline when Apple requires a code (no separate window,
+                 so it can't hide behind this one or deadlock across threads). -->
+            <Border x:Name="TwoFaPanel" Visibility="Collapsed" Margin="0,12,0,0" Padding="12"
+                    CornerRadius="8" Background="#201E2E" BorderBrush="{StaticResource AccentDim}"
+                    BorderThickness="1">
+                <StackPanel>
+                    <TextBlock Text="Enter the two-factor code Apple just sent to your devices"
+                               Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="TxtTwoFa" Style="{StaticResource ModernTextBox}" FontSize="20"
+                                 MaxLength="8" KeyDown="OnTwoFaKeyDown"/>
+                        <Button x:Name="BtnTwoFa" Grid.Column="1" Style="{StaticResource AccentButton}"
+                                Content="Submit" Padding="16,6" Margin="8,0,0,0" Click="OnSubmitTwoFa"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <TextBlock x:Name="TxtStatus" Style="{StaticResource Secondary}"
+                       Foreground="{StaticResource TextTertiary}" Margin="2,12,0,0" TextWrapping="Wrap"/>
+            <ProgressBar x:Name="Progress" Height="4" Margin="0,10,0,0" IsIndeterminate="False"
+                         Visibility="Collapsed" Background="#201E2E" Foreground="{StaticResource Accent}"/>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+                <Button x:Name="BtnCancel" Style="{StaticResource ModernButton}" Content="Cancel"
+                        Padding="14,6" Click="OnCancel"/>
+                <Button x:Name="BtnTest" Style="{StaticResource ModernButton}" Content="Test sign-in"
+                        Padding="12,6" Margin="8,0,0,0" Click="OnTest"
+                        ToolTip="Log in and list your team — proves it works without touching the phone"/>
+                <Button x:Name="BtnInstall" Style="{StaticResource AccentButton}" Content="Sign in &amp; install WDA"
+                        Padding="14,6" Margin="8,0,0,0" Click="OnInstall"/>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</Window>

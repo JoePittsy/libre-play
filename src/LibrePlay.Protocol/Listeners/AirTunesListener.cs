@@ -70,6 +70,20 @@ namespace AirPlay.Listeners
         /// frame delivery on a static screen, so "no frames" is NOT "disconnected" — this is.</summary>
         public bool MirroringClientConnected => _activeMirroring?.HasActiveClients == true;
 
+        /// <summary>The connected phone's LAN IP (from the RTSP control connection). Lets the
+        /// iOS remote-control feature target WDA on the same device the user already AirPlayed
+        /// to. Purely observational — nothing in the AirPlay path reads it.</summary>
+        public System.Net.IPAddress ClientAddress { get; private set; }
+        public event Action<System.Net.IPAddress> ClientAddressChanged;
+
+        protected override void OnClientConnected(System.Net.IPEndPoint remote)
+        {
+            var addr = remote?.Address;
+            if (addr == null || addr.Equals(ClientAddress)) return;
+            ClientAddress = addr;
+            ClientAddressChanged?.Invoke(addr);
+        }
+
         /// <summary>Path to native fdk-aac (libfdk-aac-2.dll) for decoding mirroring audio.</summary>
         public string AacLibraryPath { get; set; }
 

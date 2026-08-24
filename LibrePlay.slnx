@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/LibrePlay.App/LibrePlay.App.csproj" />
+    <Project Path="src/LibrePlay.IosControl/LibrePlay.IosControl.csproj" />
     <Project Path="src/LibrePlay.Protocol/LibrePlay.Protocol.csproj" />
   </Folder>
   <Folder Name="/tests/">

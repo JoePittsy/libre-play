@@ -21,8 +21,29 @@ namespace LibrePlay.App
         private Rect _preFullscreenBounds;
         private double _aspect = 9.0 / 19.5;      // width / height, incl. rotation
         private int _srcW, _srcH;
+        private int _rotation;
 
         public event Action RotateRequested;
+        public event Action HomeRequested, LockRequested, AppSwitcherRequested;
+
+        /// <summary>Show/hide the phone hardware buttons and set the connection dot. Called
+        /// from the control session's state changes; view-only when <paramref name="available"/>
+        /// is false (the AirPlay stream is unaffected either way).</summary>
+        public void SetControlAvailable(bool available, string tooltip = null)
+        {
+            if (ControlButtons == null) return;
+            ControlButtons.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+            if (tooltip != null && ControlDot != null) ControlDot.ToolTip = tooltip;
+        }
+
+        /// <summary>Live stream dimensions and manual rotation, for the iOS-control input
+        /// mapper (viewer coords → stream → WDA points). Zero when nothing is showing.</summary>
+        public int StreamWidth => _srcW;
+        public int StreamHeight => _srcH;
+        public int RotationDegrees => _rotation;
+        public bool IsFullscreen => _isFullscreen;
+        /// <summary>The video area element input coordinates are measured against.</summary>
+        public FrameworkElement VideoArea => Root;
 
         public ViewerWindow(AppSettings settings)
         {
@@ -127,6 +148,7 @@ namespace LibrePlay.App
 
         public void ApplyRotation(int degrees)
         {
+            _rotation = degrees;
             VideoImage.LayoutTransform = degrees == 0
                 ? Transform.Identity
                 : new RotateTransform(degrees);
@@ -201,6 +223,9 @@ namespace LibrePlay.App
         // ---- controls ----------------------------------------------------------------------
 
         private void OnRotate(object sender, RoutedEventArgs e) => RotateRequested?.Invoke();
+        private void OnHome(object sender, RoutedEventArgs e) => HomeRequested?.Invoke();
+        private void OnLock(object sender, RoutedEventArgs e) => LockRequested?.Invoke();
+        private void OnAppSwitcher(object sender, RoutedEventArgs e) => AppSwitcherRequested?.Invoke();
 
         private void OnPin(object sender, RoutedEventArgs e)
         {

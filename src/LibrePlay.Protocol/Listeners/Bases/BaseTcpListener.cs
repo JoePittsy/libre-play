@@ -51,6 +51,11 @@ namespace AirPlay.Listeners
         /// <summary>True while at least one client connection handler is running.</summary>
         public bool HasActiveClients => !_connections.IsEmpty;
 
+        /// <summary>Fired when a client connects, with its remote endpoint. Additive hook
+        /// for associating an out-of-band service (iOS remote control's WDA) with the same
+        /// phone; the default is a no-op and it must never affect the connection.</summary>
+        protected virtual void OnClientConnected(IPEndPoint remote) { }
+
         public virtual Task OnDataReceivedAsync(Request request, Response response, CancellationToken cancellationToken)
         {
             return Task.CompletedTask;
@@ -109,6 +114,10 @@ namespace AirPlay.Listeners
                 remoteEndpoint = client.Client.RemoteEndPoint.ToString();
                 var stream = client.GetStream();
                 ProtocolDiag.Log($"[port {_port}] client connected: {remoteEndpoint}");
+                if (client.Client.RemoteEndPoint is IPEndPoint ep)
+                {
+                    try { OnClientConnected(ep); } catch { /* additive hook must never break a session */ }
+                }
 
                 if (_rawData)
                 {

@@ -46,6 +46,7 @@
     <PackageReference Include="Serilog" Version="4.1.0" />
     <PackageReference Include="Serilog.Sinks.File" Version="6.0.0" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="9.0.0" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
   </ItemGroup>
 
   <ItemGroup>
@@ -60,6 +61,32 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LibrePlay.Protocol\LibrePlay.Protocol.csproj" />
+    <ProjectReference Include="..\LibrePlay.IosControl\LibrePlay.IosControl.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- iOS remote-control tools (pinned, committed under third_party/ios-control). Copied
+         into an ios-control/ folder next to the exe on every build/publish; IosControlPaths
+         looks for them there. If absent, the feature disables itself and AirPlay is unaffected. -->
+    <!-- ExcludeFromSingleFile keeps these as LOOSE files beside the exe. Without it the
+         single-file bundler pulls ios.exe/zsign.exe INTO LibrePlay.exe's self-extract bundle
+         (they vanish from ios-control/), but they are separate processes we shell out to and
+         must exist on disk at a known path. -->
+    <None Include="..\..\third_party\ios-control\ios.exe" Link="ios-control\ios.exe" Condition="Exists('..\..\third_party\ios-control\ios.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+    <None Include="..\..\third_party\ios-control\zsign.exe" Link="ios-control\zsign.exe" Condition="Exists('..\..\third_party\ios-control\zsign.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
+    <None Include="..\..\third_party\ios-control\WebDriverAgentRunner.ipa" Link="ios-control\WebDriverAgentRunner.ipa" Condition="Exists('..\..\third_party\ios-control\WebDriverAgentRunner.ipa')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
   </ItemGroup>
 
 </Project>

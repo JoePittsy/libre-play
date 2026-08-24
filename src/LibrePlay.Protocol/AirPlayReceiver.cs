@@ -111,7 +111,13 @@ namespace AirPlay
                 DisplayWidth = config.DisplayWidth,
                 DisplayHeight = config.DisplayHeight,
             };
+            _airTunesListener.ClientAddressChanged += a => MirroringClientAddressChanged?.Invoke(a);
         }
+
+        /// <summary>The connected phone's LAN IP, or null when nothing is connected. Used by
+        /// the iOS remote-control feature to reach WebDriverAgent on the same device.</summary>
+        public System.Net.IPAddress MirroringClientAddress => _airTunesListener?.ClientAddress;
+        public event Action<System.Net.IPAddress> MirroringClientAddressChanged;
 
         public async Task StartListeners(CancellationToken cancellationToken)
         {

@@ -25,6 +25,7 @@ namespace LibrePlay.App
         private AppSettings _settings;
         private AppController _controller;
         private ViewerWindow _viewer;
+        private IosControl.IosControlManager _iosControl;
         private DispatcherTimer _statsTimer;
         private Storyboard _pulse;
         private bool _suppressNameEvent;
@@ -119,6 +120,8 @@ namespace LibrePlay.App
             _statsTimer.Tick += (s2, e2) => UpdateStats();
             _statsTimer.Start();
 
+            SetupIosControl();
+
             RefreshChecks();
             FirstRunFirewall(config);
             MaybeStartDemo();
@@ -202,7 +205,7 @@ namespace LibrePlay.App
             _rowVpn = AddCheckRow("VPN & virtual adapters", "Checking…", null, null);
             _rowFirewall = AddCheckRow("Windows Firewall", "Checking…", "Allow LibrePlay", OnCreateFirewall);
             _rowVideo = AddCheckRow("Video decoder", "Checking…", null, null);
-            _rowAudio = AddCheckRow("Mirroring audio", "Checking…", null, null);
+            _rowAudio = AddCheckRow("Mirroring audio", "Checking…", "Install codec", OnInstallAudioCodec);
         }
 
         private CheckRow AddCheckRow(string title, string detail, string action, RoutedEventHandler onAction)
@@ -305,7 +308,9 @@ namespace LibrePlay.App
             SetRow(_rowVideo, _controller.VideoAvailable ? "good" : "bad",
                 _controller.VideoAvailable ? _controller.Video.RendererDescription
                                            : "Unavailable: " + _controller.VideoInitError);
-            SetRow(_rowAudio, _controller.AudioAvailable ? "good" : "warn", _controller.AudioStatus);
+            // Offer the one-click codec install only when audio is off *because the DLL is missing*.
+            SetRow(_rowAudio, _controller.AudioAvailable ? "good" : "warn", _controller.AudioStatus,
+                showAction: !_controller.AudioAvailable && _controller.AudioCodecMissing);
         }
 
         private void OnRefreshDiag(object sender, RoutedEventArgs e) => RefreshChecks();
@@ -499,7 +504,189 @@ namespace LibrePlay.App
             }
             _viewer?.SavePlacement();
             _settings.Save();
+            _iosControl?.Dispose();
             _controller?.Dispose();
+        }
+
+        // ---- iOS remote control ---------------------------------------------------------------
+
+        private void SetupIosControl()
+        {
+            _iosControl = new IosControl.IosControlManager(Dispatcher, _settings, _viewer);
+            _iosControl.StateChanged += (state, detail) => Dispatcher.BeginInvoke(() => UpdateIosStatus(state, detail));
+
+            // The phone's AirPlay IP feeds WDA's target — control "just works" once set up.
+            _controller.Receiver.MirroringClientAddressChanged += addr =>
+                Dispatcher.BeginInvoke(() => _iosControl.OnAirPlayClientAddress(addr));
+            if (_controller.Receiver.MirroringClientAddress != null)
+                _iosControl.OnAirPlayClientAddress(_controller.Receiver.MirroringClientAddress);
+
+            TglIosControl.IsChecked = _settings.IosControlEnabled;
+            if (!_iosControl.ToolsPresent)
+            {
+                TglIosControl.IsEnabled = false;
+                BtnIosSetup.IsEnabled = false;
+                BtnIosRepair.IsEnabled = false;
+                SetIosDot("bad");
+                TxtIosStatus.Text = "Remote-control tools aren't bundled with this build " +
+                    "(ios-control folder missing). The AirPlay viewer is unaffected.";
+            }
+            else if (_settings.IosControlEnabled)
+            {
+                _ = _iosControl.SetEnabledAsync(true);
+            }
+            else
+            {
+                UpdateIosStatus(LibrePlay.IosControl.IosControlState.Disabled, "Off.");
+            }
+            UpdateIosExpiry();
+            RefreshIosSignerButton();
+        }
+
+        private void UpdateIosStatus(LibrePlay.IosControl.IosControlState state, string detail)
+        {
+            string dot = state switch
+            {
+                LibrePlay.IosControl.IosControlState.Connected => "good",
+                LibrePlay.IosControl.IosControlState.Degraded => "warn",
+                LibrePlay.IosControl.IosControlState.Failed => "bad",
+                LibrePlay.IosControl.IosControlState.NeedsSetup => "warn",
+                LibrePlay.IosControl.IosControlState.Disabled => "off",
+                _ => "accent",
+            };
+            SetIosDot(dot);
+            TxtIosStatus.Text = string.IsNullOrEmpty(detail) ? state.ToString() : detail;
+            BtnIosSetup.Content = state == LibrePlay.IosControl.IosControlState.Connected
+                ? "Re-run setup" : "Set up remote control";
+            UpdateIosExpiry();
+        }
+
+        private void SetIosDot(string state)
+        {
+            IosDot.Fill = (Brush)FindResource(state switch
+            {
+                "good" => "Good", "warn" => "Warn", "bad" => "Bad",
+                "accent" => "Accent", _ => "TextTertiary",
+            });
+        }
+
+        private void UpdateIosExpiry()
+        {
+            var exp = _iosControl?.SignatureExpiresUtc;
+            if (exp == null) { IosExpiryBar.Visibility = Visibility.Collapsed; return; }
+            var left = exp.Value.ToUniversalTime() - DateTime.UtcNow;
+            IosExpiryBar.Visibility = Visibility.Visible;
+            if (left <= TimeSpan.Zero)
+                TxtIosExpiry.Text = "WebDriverAgent signature has EXPIRED — re-sign to keep controlling the phone.";
+            else if (left.TotalDays < 30)
+                TxtIosExpiry.Text = $"Signature valid for {left.Days}d {left.Hours}h (re-sign before it lapses).";
+            else
+                TxtIosExpiry.Text = $"Signature valid until {exp.Value.ToLocalTime():yyyy-MM-dd}.";
+        }
+
+        private async void OnToggleIosControl(object sender, RoutedEventArgs e)
+        {
+            if (_iosControl == null) return;
+            bool on = TglIosControl.IsChecked == true;
+            if (on && _iosControl.SignatureExpiresUtc == null && string.IsNullOrEmpty(_settings.IosSignedIpaPath))
+            {
+                // Never set up — send the user to the wizard instead of silently failing.
+                TglIosControl.IsChecked = false;
+                OnIosSetup(sender, e);
+                return;
+            }
+            await _iosControl.SetEnabledAsync(on);
+        }
+
+        private void OnIosSetup(object sender, RoutedEventArgs e)
+        {
+            if (_iosControl == null || !_iosControl.ToolsPresent) return;
+            var win = new IosControl.IosSetupWindow(_iosControl) { Owner = this };
+            win.ShowDialog();
+            TglIosControl.IsChecked = _settings.IosControlEnabled;
+            UpdateIosExpiry();
+        }
+
+        private void OnIosDiagnostics(object sender, RoutedEventArgs e)
+        {
+            if (_iosControl == null || !_iosControl.ToolsPresent) return;
+            new IosControl.IosDiagnosticsWindow(_iosControl) { Owner = this }.ShowDialog();
+        }
+
+        private async void OnIosGetSigner(object sender, RoutedEventArgs e)
+        {
+            if (_iosControl == null) return;
+            var proceed = MessageBox.Show(this,
+                "This downloads Sideloader (GPL-3.0) from its official GitHub release so you can sign " +
+                "with a free Apple ID. It's fetched as a separate tool, not bundled into LibrePlay.\n\n" +
+                "Continue?", "Download signer", MessageBoxButton.OKCancel, MessageBoxImage.Information);
+            if (proceed != MessageBoxResult.OK) return;
+
+            BtnIosGetSigner.IsEnabled = false;
+            var (ok, detail) = await _iosControl.DownloadSignerAsync(p => Dispatcher.BeginInvoke(() => TxtStatus.Text = p));
+            BtnIosGetSigner.IsEnabled = true;
+            TxtStatus.Text = detail;
+            MessageBox.Show(this, detail, "Download signer",
+                MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            RefreshIosSignerButton();
+        }
+
+        private void RefreshIosSignerButton()
+        {
+            if (BtnIosGetSigner == null || _iosControl == null) return;
+            // Show the download button only when tools are present but the free-ID signer isn't.
+            BtnIosGetSigner.Visibility = _iosControl.ToolsPresent && !_iosControl.AppleIdAvailable
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async void OnInstallAudioCodec(object sender, RoutedEventArgs e)
+        {
+            if (_controller == null) return;
+            var spec = IosControl.DependencySources.AudioCodec(_controller.AacLibraryPath);
+            if (spec == null)
+            {
+                MessageBox.Show(this,
+                    "Automatic codec install isn't wired to a source yet. For now: install MSYS2 and run " +
+                    "`pacman -S mingw-w64-x86_64-fdk-aac`, then copy libfdk-aac-2.dll next to LibrePlay.exe. " +
+                    "See TESTING.md.", "Install codec", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            if (_rowAudio.Action != null) _rowAudio.Action.IsEnabled = false;
+            var installer = new IosControl.DependencyInstaller();
+            var (ok, detail) = await installer.InstallAsync(spec, p => Dispatcher.BeginInvoke(() => TxtStatus.Text = p));
+            if (_rowAudio.Action != null) _rowAudio.Action.IsEnabled = true;
+            TxtStatus.Text = detail;
+            MessageBox.Show(this, ok
+                    ? detail + "\n\nRestart LibrePlay to enable mirroring audio."
+                    : detail,
+                "Install codec", MessageBoxButton.OK, ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            RefreshChecks();
+        }
+
+        private async void OnIosRepair(object sender, RoutedEventArgs e) => await ResignReinstallAsync();
+        private async void OnIosResign(object sender, RoutedEventArgs e) => await ResignReinstallAsync();
+
+        private async System.Threading.Tasks.Task ResignReinstallAsync()
+        {
+            if (_iosControl == null) return;
+            var udid = _settings.IosDeviceUdid;
+            if (string.IsNullOrEmpty(udid))
+            {
+                var devices = await _iosControl.Device.ListDevicesAsync();
+                if (devices.Count == 0)
+                {
+                    MessageBox.Show(this, "Plug the iPhone in via USB first.", "Repair WebDriverAgent",
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                udid = devices[0].Udid;
+            }
+            TxtStatus.Text = "Re-signing and reinstalling WebDriverAgent…";
+            var (ok, detail) = await _iosControl.SignAndInstallAsync(udid,
+                progress: p => Dispatcher.BeginInvoke(() => TxtStatus.Text = p));
+            TxtStatus.Text = detail;
+            UpdateIosExpiry();
+            if (ok && _settings.IosControlEnabled) await _iosControl.Session.NotifySetupCompletedAsync();
         }
 
         // ---- demo mode (screenshots / UI work without a phone) --------------------------------

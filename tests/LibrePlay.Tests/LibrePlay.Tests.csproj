@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LibrePlay.Protocol\LibrePlay.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\LibrePlay.IosControl\LibrePlay.IosControl.csproj" />
   </ItemGroup>
 
 </Project>
